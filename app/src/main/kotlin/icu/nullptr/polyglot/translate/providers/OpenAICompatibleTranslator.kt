@@ -5,12 +5,15 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.settings.GlossaryEntry
+import icu.nullptr.polyglot.settings.GlossaryManager
 import icu.nullptr.polyglot.settings.PromptDefaults
 import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
+import icu.nullptr.polyglot.util.DegradeNotifier
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -24,31 +27,40 @@ object OpenAICompatibleTranslator : Translator {
         "Reply ONLY with a JSON object mapping each line number to its translation, e.g. {\"1\":\"...\"}. No markdown or explanations."
 
     override fun translate(request: TranslationRequest): TranslationResult {
+        val matchedGlossary = GlossaryManager.matchForTexts(request.texts)
         if (request.texts.size > 1) {
-            return TranslationResult(texts = translateBatch(request))
+            val raw = translateBatch(request, matchedGlossary)
+            val polished = raw.map { line ->
+                if (line.isBlank()) line else GlossaryManager.applyPostFallback(line, matchedGlossary)
+            }
+            return TranslationResult(texts = polished)
         }
         return TranslationResult(
             texts = request.texts.map { text ->
-                if (text.isBlank()) text else translateOne(text, request)
+                if (text.isBlank()) text
+                else GlossaryManager.applyPostFallback(translateOne(text, request, matchedGlossary), matchedGlossary)
             },
         )
     }
 
-    private fun translateBatch(request: TranslationRequest): List<String> {
-        val body = buildBatchRequestBody(request)
+    private fun translateBatch(request: TranslationRequest, glossary: List<GlossaryEntry>): List<String> {
+        val body = buildBatchRequestBody(request, glossary)
         val response = executePost(body, request)
         return parseBatchTranslation(response, request.texts.size)
     }
 
-    private fun translateOne(text: String, request: TranslationRequest): String {
-        val body = buildRequestBody(text, request)
+    private fun translateOne(text: String, request: TranslationRequest, glossary: List<GlossaryEntry>): String {
+        val body = buildRequestBody(text, request, glossary)
         val response = executePost(body, request)
         return parseTranslation(response, lineCount = 1)
     }
 
     private fun executePost(body: String, request: TranslationRequest): String {
         val apiKey = module.config.openAiApiKey
-        require(apiKey.isNotBlank()) { "OpenAI-compatible API key is not configured" }
+        if (apiKey.isBlank()) {
+            DegradeNotifier.notifyApiKeyMissing()
+            throw IllegalArgumentException("OpenAI-compatible API key is not configured")
+        }
 
         val readTimeoutMs = request.timeoutMs.coerceAtLeast(TranslationManager.MIN_TIMEOUT_MS)
         val connection = URL(module.config.openAiEndpoint.ifBlank { DEFAULT_ENDPOINT })
@@ -72,7 +84,7 @@ object OpenAICompatibleTranslator : Translator {
         }
     }
 
-    private fun buildBatchRequestBody(request: TranslationRequest): String {
+    private fun buildBatchRequestBody(request: TranslationRequest, glossary: List<GlossaryEntry>): String {
         val prompt = buildString {
             append(
                 module.config.openAiBatchPrompt
@@ -82,6 +94,10 @@ object OpenAICompatibleTranslator : Translator {
             )
             append('\n')
             append(BATCH_FORMAT_RULES)
+            if (glossary.isNotEmpty()) {
+                append("\n\n[Glossary - use these exact translations]\n")
+                glossary.forEach { append(it.source).append(" -> ").append(it.target).append('\n') }
+            }
             append("\n\n")
             if (request.contextBefore.isNotEmpty()) {
                 append("[Prev - ref only]\n")
@@ -104,16 +120,25 @@ object OpenAICompatibleTranslator : Translator {
         )
     }
 
-    private fun buildRequestBody(text: String, request: TranslationRequest): String {
+    private fun buildRequestBody(text: String, request: TranslationRequest, glossary: List<GlossaryEntry>): String {
         val systemPrompt = module.config.openAiSystemPrompt.ifBlank { PromptDefaults.SYSTEM }
         val template = module.config.openAiUserPrompt.ifBlank { PromptDefaults.USER }
         val contextBlock = buildContextBlock(request)
+        val glossaryBlock = if (glossary.isNotEmpty()) {
+            buildString {
+                append("[Glossary]\n")
+                glossary.forEach { append(it.source).append(" -> ").append(it.target).append('\n') }
+            }.trimEnd()
+        } else {
+            ""
+        }
         val withContext = when {
             template.contains("{{context}}") -> template.replace("{{context}}", contextBlock)
             contextBlock.isEmpty() -> template
             else -> "$contextBlock\n\n$template"
         }
-        val userPrompt = withContext
+        val withGlossary = if (glossaryBlock.isEmpty()) withContext else "$glossaryBlock\n\n$withContext"
+        val userPrompt = withGlossary
             .replace("{{to}}", request.targetLanguage)
             .replace("{{origin}}", text)
 
@@ -138,10 +163,17 @@ object OpenAICompatibleTranslator : Translator {
 
         return JsonObject().apply {
             addProperty("model", module.config.openAiModel.ifBlank { DEFAULT_MODEL })
-            addProperty("temperature", 1.0)
+            parseOptionalTemperature()?.let { addProperty("temperature", it) }
             add("messages", messages)
             applyThinkingParams()
         }.toString()
+    }
+
+    private fun parseOptionalTemperature(): Double? {
+        val raw = module.config.openAiTemperature.trim()
+        if (raw.isEmpty()) return null
+        val value = raw.toDoubleOrNull() ?: return null
+        return value.takeIf { it in 0.0..2.0 }
     }
 
     private fun buildContextBlock(request: TranslationRequest): String {

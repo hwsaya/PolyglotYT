@@ -11,8 +11,10 @@ import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.FileManager
 import icu.nullptr.polyglot.translate.TranslationCache
+import icu.nullptr.polyglot.util.DegradeNotifier
 import icu.nullptr.polyglot.util.DexKitRuntime
 import icu.nullptr.polyglot.util.FileLogger
+import icu.nullptr.polyglot.util.HookStatus
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.findClass
 import icu.nullptr.polyglot.util.findConstructorExact
@@ -74,6 +76,7 @@ class ModuleEntry : XposedModule() {
             config = ConfigManager(context, fileManager.configDir)
             FileLogger.init(fileManager.logDir)
             TranslationCache.init(fileManager.cacheDir)
+            DegradeNotifier.init(application)
             registerAppLifecycleObserver(application)
 
             val amClass = findClass("android.content.res.AssetManager", javaClass.classLoader!!)
@@ -85,6 +88,8 @@ class ModuleEntry : XposedModule() {
 
             val packageInfo = application.packageManager.getPackageInfo(param.packageName, 0)
             hostVersionName = packageInfo.versionName!!
+            HookStatus.reset(hostVersionName)
+
             val tag = "${param.packageName}:${packageInfo.longVersionCode}"
             DexKitRuntime.use(application.packageCodePath) {
                 logI(TAG, "DexKit bridge ready for $tag")
@@ -100,8 +105,11 @@ class ModuleEntry : XposedModule() {
                 for (hook in hooks) {
                     total += hook.totalHooks
                     runCatching {
-                        successful += hook.install(it)
+                        val installed = hook.install(it)
+                        successful += installed
+                        HookStatus.record(hook.name, installed, hook.totalHooks)
                     }.onFailure { e ->
+                        HookStatus.record(hook.name, 0, hook.totalHooks, e.message ?: e.javaClass.simpleName)
                         logE(TAG, "Error while installing hook ${hook.name}: ${e.message}")
                     }
                 }

@@ -14,6 +14,7 @@ internal object PolyglotSettingsTree {
             key = "$ENTRY_KEY.screen",
             title = ENTRY_TITLE,
             children = buildList {
+                addAll(CustomSettingsNodes.hookWarningNodes())
                 add(
                     SwitchSettingsNode(
                         key = "$ENTRY_KEY.enabled",
@@ -44,7 +45,10 @@ internal object PolyglotSettingsTree {
                         options = SettingsOptions.providers,
                         selectedValue = { module.config.provider },
                         selectedLabel = { SettingsOptions.providerLabel(module.config.provider) },
-                        onSelected = { module.config.provider = it },
+                        onSelected = {
+                            module.config.provider = it
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 add(
@@ -56,7 +60,10 @@ internal object PolyglotSettingsTree {
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
                         value = { module.config.microsoftEndpoint },
                         summary = { SettingsOptions.textOrNotSet(module.config.microsoftEndpoint) },
-                        onSubmitted = { module.config.microsoftEndpoint = it.trim() },
+                        onSubmitted = {
+                            module.config.microsoftEndpoint = it.trim()
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 add(
@@ -70,7 +77,10 @@ internal object PolyglotSettingsTree {
                             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
                         value = { module.config.microsoftApiKey },
                         summary = { SettingsOptions.secretSummary(module.config.microsoftApiKey) },
-                        onSubmitted = { module.config.microsoftApiKey = it.trim() },
+                        onSubmitted = {
+                            module.config.microsoftApiKey = it.trim()
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 add(
@@ -82,7 +92,10 @@ internal object PolyglotSettingsTree {
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
                         value = { module.config.microsoftRegion },
                         summary = { SettingsOptions.textOrNotSet(module.config.microsoftRegion) },
-                        onSubmitted = { module.config.microsoftRegion = it.trim() },
+                        onSubmitted = {
+                            module.config.microsoftRegion = it.trim()
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 add(
@@ -94,7 +107,10 @@ internal object PolyglotSettingsTree {
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
                         value = { module.config.openAiEndpoint },
                         summary = { SettingsOptions.textOrNotSet(module.config.openAiEndpoint) },
-                        onSubmitted = { module.config.openAiEndpoint = it.trim() },
+                        onSubmitted = {
+                            module.config.openAiEndpoint = it.trim()
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 add(
@@ -108,7 +124,10 @@ internal object PolyglotSettingsTree {
                             InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
                         value = { module.config.openAiApiKey },
                         summary = { SettingsOptions.secretSummary(module.config.openAiApiKey) },
-                        onSubmitted = { module.config.openAiApiKey = it.trim() },
+                        onSubmitted = {
+                            module.config.openAiApiKey = it.trim()
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 add(
@@ -120,7 +139,10 @@ internal object PolyglotSettingsTree {
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
                         value = { module.config.openAiModel },
                         summary = { SettingsOptions.textOrNotSet(module.config.openAiModel) },
-                        onSubmitted = { module.config.openAiModel = it.trim() },
+                        onSubmitted = {
+                            module.config.openAiModel = it.trim()
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 addAll(CustomSettingsNodes.openAiNodes())
@@ -132,7 +154,10 @@ internal object PolyglotSettingsTree {
                         options = SettingsOptions.targetLanguages,
                         selectedValue = { module.config.targetLanguage },
                         selectedLabel = { SettingsOptions.languageLabel(module.config.targetLanguage) },
-                        onSelected = { module.config.targetLanguage = it },
+                        onSelected = {
+                            module.config.targetLanguage = it
+                            TranslationScheduler.onConfigChanged()
+                        },
                     ),
                 )
                 add(
@@ -146,6 +171,7 @@ internal object PolyglotSettingsTree {
                         onSelected = { module.config.subtitleMode = it },
                     ),
                 )
+                addAll(CustomSettingsNodes.bilingualStyleNodes())
                 addAll(CustomSettingsNodes.cacheNodes())
                 addAll(CustomSettingsNodes.diagnosticsNodes())
             },
@@ -216,6 +242,10 @@ internal enum class SettingsAction {
     ShowTokenUsage,
     ExportLog,
     ClearLog,
+    ManagePresets,
+    ExportConfig,
+    ImportConfig,
+    ShowHookStatus,
 }
 
 internal fun SettingsNode.summary(): CharSequence? =
@@ -250,4 +280,12 @@ internal enum class SettingsIcon(val drawableRes: Int) {
     DebugLog(R.drawable.outline_bug_report_24),
     ExportLog(R.drawable.outline_download_24),
     ClearLog(R.drawable.outline_delete_24),
+    Presets(R.drawable.outline_bookmarks_24),
+    Temperature(R.drawable.outline_thermostat_24),
+    ExportConfig(R.drawable.outline_upload_24),
+    ImportConfig(R.drawable.outline_file_open_24),
+    Warning(R.drawable.outline_warning_24),
+    Glossary(R.drawable.outline_menu_book_24),
+    Budget(R.drawable.outline_savings_24),
+    SubtitleStyle(R.drawable.outline_format_size_24),
 }

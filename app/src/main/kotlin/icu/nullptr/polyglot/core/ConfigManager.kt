@@ -17,6 +17,8 @@ class ConfigManager(context: Context, directory: File) {
 
     var subtitleMode: String by Pref("bilingual_order", SUBTITLE_ORIGINAL_FIRST)
 
+    var bilingualStyleEnabled: Boolean by Pref("bilingual_style_enabled", false)
+
     var requestTimeoutMs: Int by Pref("request_timeout_ms", 30000)
 
     var maxRetries: Int by Pref("max_retries", 1)
@@ -40,6 +42,19 @@ class ConfigManager(context: Context, directory: File) {
     var openAiModel: String by Pref("openai_model", "gpt-4o-mini")
 
     var openAiTranslationMode: String by Pref("openai_translation_mode", TRANSLATION_MODE_BATCH_CONTEXT)
+
+    // Empty = omit temperature field from request (follow model default).
+    var openAiTemperature: String by Pref("openai_temperature", "")
+
+    // JSON array storing up to 3 quick presets.
+    var openAiPresetsJson: String by Pref("openai_presets_json", "")
+
+    var glossaryEnabled: Boolean by Pref("glossary_enabled", false)
+
+    var glossaryText: String by Pref("glossary_text", "")
+
+    // 0 = unlimited; > 0 = daily total token budget limit.
+    var dailyTokenBudget: Long by Pref("daily_token_budget", 0L)
 
     var probeLines: Int by Pref("probe_lines", 3)
 

@@ -5,6 +5,7 @@ import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.providers.MicrosoftTranslator
 import icu.nullptr.polyglot.translate.providers.OpenAICompatibleTranslator
 import icu.nullptr.polyglot.translate.providers.YouTubeCommentTranslator
+import icu.nullptr.polyglot.util.DegradeNotifier
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
 import java.net.HttpURLConnection
@@ -19,7 +20,7 @@ object TranslationManager {
     const val TAG = "TranslationManager"
     const val MIN_TIMEOUT_MS = 5_000
     const val BASE_RETRY_DELAY_MS = 750L
-    private const val MAX_MISSED_RETRY_LINES = 4
+    private const val MAX_MINI_BATCH_RETRY_LINES = 4
 
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val activeConnections = ConcurrentHashMap<HttpURLConnection, Long>()
@@ -98,7 +99,7 @@ object TranslationManager {
                 try {
                     if (!isGenerationActive(generation)) return@execute
 
-                    // 1. Check local SQLite cache first (zero token cost for cache hits).
+                    // 1. Check local SQLite cache first (zero token cost, works even if over daily budget).
                     val cached = TranslationCache.getBatch(normalizedSource, targetLanguage, claimed)
                     if (cached.isNotEmpty()) {
                         TokenUsageTracker.recordCacheHits(cached.size)
@@ -117,7 +118,15 @@ object TranslationManager {
 
                     if (!isGenerationActive(generation)) return@execute
 
-                    // 2. Translate remaining lines in one batch request.
+                    // 2. Enforce daily token budget before making any API call.
+                    if (TokenUsageTracker.isDailyBudgetExceeded()) {
+                        DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
+                        logD(TAG, "Daily token budget exceeded; skipped API batch ($context)")
+                        succeeded = true
+                        return@execute
+                    }
+
+                    // 3. Translate remaining lines in one batch request.
                     val results = translateBatchWithRetry(
                         texts = uncached,
                         context = context,
@@ -141,8 +150,11 @@ object TranslationManager {
                         }
                     }
 
-                    // 3. At most ONE mini-batch retry for a few missed lines (no per-line spam).
-                    if (missed.isNotEmpty() && missed.size <= MAX_MISSED_RETRY_LINES && isGenerationActive(generation)) {
+                    // 4. Recover missed lines: mini-batch for 1..4 missed; degrade to single-line for >4 or still missed.
+                    val stillMissed = ArrayList<String>()
+                    if (missed.isNotEmpty() && missed.size <= MAX_MINI_BATCH_RETRY_LINES &&
+                        isGenerationActive(generation) && !TokenUsageTracker.isDailyBudgetExceeded()
+                    ) {
                         runCatching {
                             val retryResults = translateBatchOnce(
                                 texts = missed,
@@ -159,11 +171,52 @@ object TranslationManager {
                                     if (translated.isNotBlank()) {
                                         TranslationCache.put(normalizedSource, targetLanguage, original, translated)
                                         onTranslated(original, translated)
+                                    } else {
+                                        stillMissed.add(original)
                                     }
                                 }
                             }
                         }.onFailure { e ->
                             logW(TAG, "Missed-line mini-batch retry failed, lines=${missed.size}", e)
+                            stillMissed.addAll(missed)
+                        }
+                    } else if (missed.size > MAX_MINI_BATCH_RETRY_LINES) {
+                        stillMissed.addAll(missed)
+                    }
+
+                    // Degrade to single-line fallback so missed lines are never silently dropped.
+                    if (stillMissed.isNotEmpty() && isGenerationActive(generation) &&
+                        !TokenUsageTracker.isDailyBudgetExceeded()
+                    ) {
+                        DegradeNotifier.notifyFallbackToSingleLine(stillMissed.size)
+                        var consecutiveFailures = 0
+                        for (original in stillMissed) {
+                            if (!isGenerationActive(generation) || TokenUsageTracker.isDailyBudgetExceeded()) break
+                            val translated = runCatching {
+                                translateOnce(
+                                    text = original,
+                                    context = context,
+                                    sourceLanguage = normalizedSource,
+                                    targetLanguage = targetLanguage,
+                                    timeoutMs = module.config.requestTimeoutMs.coerceAtLeast(MIN_TIMEOUT_MS),
+                                    generation = generation,
+                                )
+                            }.onFailure { e ->
+                                consecutiveFailures++
+                                if (isGenerationActive(generation)) {
+                                    logW(TAG, "Single-line fallback failed, length=${original.length}", e)
+                                }
+                            }.getOrNull()
+
+                            if (!translated.isNullOrBlank()) {
+                                consecutiveFailures = 0
+                                TranslationCache.put(normalizedSource, targetLanguage, original, translated)
+                                if (isGenerationActive(generation)) {
+                                    onTranslated(original, translated)
+                                }
+                            } else if (consecutiveFailures >= 2) {
+                                break
+                            }
                         }
                     }
 
@@ -229,10 +282,22 @@ object TranslationManager {
                     }
 
                     val uncached = claimed.filter { it !in cached }
+                    if (uncached.isEmpty()) return@execute
+
+                    if (TokenUsageTracker.isDailyBudgetExceeded()) {
+                        DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
+                        logD(TAG, "Daily token budget exceeded; skipped API slice ($context)")
+                        return@execute
+                    }
+
                     var consecutiveFailures = 0
                     for (original in uncached) {
                         if (!isGenerationActive(generation)) {
                             succeeded = false
+                            break
+                        }
+                        if (TokenUsageTracker.isDailyBudgetExceeded()) {
+                            DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
                             break
                         }
                         val translated = runCatching {
@@ -257,7 +322,6 @@ object TranslationManager {
                                 onTranslated(original, translated)
                             }
                         } else if (consecutiveFailures >= 2) {
-                            // Stop early on network outage so the chunk enters cooldown cleanly.
                             succeeded = false
                             break
                         }

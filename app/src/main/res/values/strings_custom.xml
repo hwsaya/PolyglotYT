@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="hook_status_warning_title">Hook self-check warning</string>
+    <string name="hook_status_warning_summary">YouTube %1$s · %2$s (tap for details)</string>
+    <string name="hook_status_detail_message">YouTube version: %1$s\n\n%2$s\n\nSome hooks failed to attach. This usually means YouTube updated its internal classes.</string>
+    <string name="openai_presets_title">Model quick presets</string>
+    <string name="presets_empty">Tap to save or switch model profiles</string>
+    <string name="presets_saved_summary">%1$d/%2$d saved: %3$s</string>
+    <string name="preset_slot_empty">Slot %1$d (empty)</string>
+    <string name="preset_slot_filled">Slot %1$d: %2$s (%3$s)</string>
+    <string name="preset_slot_title">Preset slot %1$d</string>
+    <string name="preset_action_apply">Switch to this preset</string>
+    <string name="preset_action_save_current">Save current OpenAI settings here</string>
+    <string name="preset_action_clear">Clear this slot</string>
+    <string name="preset_name_prompt">Name for preset slot %1$d</string>
+    <string name="preset_applied_toast">Switched to preset: %1$s</string>
+    <string name="preset_saved_toast">Saved to preset slot %1$d</string>
+    <string name="preset_cleared_toast">Cleared preset slot %1$d</string>
     <string name="openai_translation_mode">Translation mode</string>
     <string name="translation_mode_batch_context">Batch context (recommended)</string>
     <string name="translation_mode_single_line">Single-line (compatibility)</string>
@@ -17,17 +33,26 @@
     <string name="seconds_recommended">%1$ds (recommended)</string>
     <string name="chunks_count">%1$d chunks</string>
     <string name="chunks_count_recommended">%1$d chunk (recommended)</string>
+    <string name="openai_temperature">Temperature (empty = model default)</string>
+    <string name="temperature_model_default">Model default (not sent)</string>
+    <string name="temperature_invalid">Invalid value (0.0–2.0), ignored</string>
     <string name="openai_thinking">Thinking mode</string>
     <string name="thinking_default">Default (send nothing extra)</string>
     <string name="thinking_off">Off</string>
     <string name="thinking_on">On</string>
     <string name="openai_thinking_off_params">Extra request parameters when thinking is off (JSON)</string>
     <string name="openai_thinking_on_params">Extra request parameters when thinking is on (JSON)</string>
+    <string name="glossary_enabled">Custom glossary</string>
+    <string name="glossary_entries_title">Glossary entries (one "source=target" per line)</string>
+    <string name="glossary_empty">Not set (example: Paimon=派蒙)</string>
+    <string name="glossary_entries_count">%1$d entries configured</string>
     <string name="openai_system_prompt">System prompt (empty = default)</string>
     <string name="openai_user_prompt">Single-line prompt: {{to}} {{origin}} {{context}} (empty = default)</string>
     <string name="openai_batch_prompt">Batch prompt: {{to}} (empty = default)</string>
     <string name="prompt_default">Default</string>
     <string name="json_invalid">Invalid JSON, ignored</string>
+    <string name="bilingual_style_enabled">Bilingual subtitle style distinction</string>
+    <string name="bilingual_style_enabled_summary">Smaller &amp; softer original line (0.85x)</string>
     <string name="local_cache_enabled">Local translation cache</string>
     <string name="clear_local_cache">Clear translation cache</string>
     <string name="local_cache_empty">Empty</string>
@@ -35,9 +60,23 @@
     <string name="clear_local_cache_done">Cleared %1$d cached translations</string>
     <string name="token_usage_title">Token usage stats</string>
     <string name="token_usage_summary">Today %1$s · Total %2$s</string>
+    <string name="token_usage_summary_with_budget">Today %1$s / %2$s · Total %3$s</string>
     <string name="token_usage_detail_message">Today (%1$s)\n• Requests: %2$d\n• Input tokens: %3$d (cached: %4$d)\n• Output tokens: %5$d\n• Total tokens: %6$d\n• Local cache hits: %7$d lines\n\nAll time\n• Requests: %8$d\n• Input tokens: %9$d (cached: %10$d)\n• Output tokens: %11$d\n• Total tokens: %12$d\n• Local cache hits: %13$d lines</string>
     <string name="token_usage_reset">Reset</string>
     <string name="token_usage_reset_done">Token usage stats reset</string>
+    <string name="daily_budget_title">Daily token budget (empty = unlimited)</string>
+    <string name="daily_budget_unlimited">Unlimited</string>
+    <string name="daily_budget_active_summary">Used %1$s / %2$s today</string>
+    <string name="daily_budget_reached_summary">Limit reached (%1$s) · API paused today</string>
+    <string name="export_config_title">Export configuration</string>
+    <string name="export_config_summary">Copy JSON to clipboard and save to Download/</string>
+    <string name="export_config_success">Copied to clipboard and saved to %1$s</string>
+    <string name="export_config_failed">Export failed (JSON copied): %1$s</string>
+    <string name="import_config_title">Import configuration</string>
+    <string name="import_config_summary">Paste exported JSON to restore settings</string>
+    <string name="import_config_hint">Paste PolyglotYT config JSON here</string>
+    <string name="import_config_success">Imported %1$d settings</string>
+    <string name="import_config_failed">Import failed: %1$s</string>
     <string name="debug_log_enabled">Record debug logs</string>
     <string name="export_debug_log">Export debug log</string>
     <string name="clear_debug_log">Clear debug log</string>
@@ -47,4 +86,8 @@
     <string name="export_debug_log_success">Exported to %1$s</string>
     <string name="export_debug_log_failed">Export failed: %1$s</string>
     <string name="clear_debug_log_done">Debug log cleared</string>
+    <string name="degrade_batch_fallback_single">PolyglotYT: Batch missed %1$d lines, falling back to single-line</string>
+    <string name="degrade_network_cooldown">PolyglotYT: Translation failed, retrying in %1$ds</string>
+    <string name="degrade_api_key_missing">PolyglotYT: OpenAI API key is not configured</string>
+    <string name="degrade_daily_budget_exceeded">PolyglotYT: Daily token budget (%1$s) reached, API paused</string>
 </resources>

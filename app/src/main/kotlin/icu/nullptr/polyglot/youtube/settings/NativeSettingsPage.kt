@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -15,12 +16,14 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.settings.ConfigTransfer
 import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.translate.ConnectivityTestResult
 import icu.nullptr.polyglot.translate.ConnectivityTester
 import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.FileLogger
+import icu.nullptr.polyglot.util.HookStatus
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
 import java.util.ArrayDeque
@@ -229,19 +232,7 @@ internal class NativeSettingsPage(
             setText(node.value())
             setSelection(text?.length ?: 0)
         }
-        val container = FrameLayout(dialogContext).apply {
-            val horizontalPadding = dialogContext.dp(24)
-            val topPadding = dialogContext.dp(8)
-            val bottomPadding = dialogContext.dp(4)
-            setPadding(horizontalPadding, topPadding, horizontalPadding, bottomPadding)
-            addView(
-                input,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ),
-            )
-        }
+        val container = wrapInputInContainer(dialogContext, input)
 
         val dialog = AlertDialog.Builder(dialogContext)
             .setTitle(node.title)
@@ -257,6 +248,21 @@ internal class NativeSettingsPage(
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
     }
 
+    private fun wrapInputInContainer(dialogContext: Context, input: EditText): FrameLayout =
+        FrameLayout(dialogContext).apply {
+            val horizontalPadding = dialogContext.dp(24)
+            val topPadding = dialogContext.dp(8)
+            val bottomPadding = dialogContext.dp(4)
+            setPadding(horizontalPadding, topPadding, horizontalPadding, bottomPadding)
+            addView(
+                input,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+
     private fun handleSettingsAction(action: SettingsAction) {
         when (action) {
             SettingsAction.TestConnectivity -> testConnectivity()
@@ -264,7 +270,194 @@ internal class NativeSettingsPage(
             SettingsAction.ShowTokenUsage -> showTokenUsageDialog()
             SettingsAction.ExportLog -> exportDebugLog()
             SettingsAction.ClearLog -> clearDebugLog()
+            SettingsAction.ManagePresets -> openPresetsDialog()
+            SettingsAction.ExportConfig -> exportConfig()
+            SettingsAction.ImportConfig -> openImportConfigDialog()
+            SettingsAction.ShowHookStatus -> showHookStatusDialog()
         }
+    }
+
+    private fun showHookStatusDialog() {
+        AlertDialog.Builder(dialogContext())
+            .setTitle(module.res.getString(R.string.hook_status_warning_title))
+            .setMessage(HookStatus.detailMessage())
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
+    private fun openPresetsDialog() {
+        val presets = ConfigTransfer.loadPresets()
+        val items = Array<CharSequence>(ConfigTransfer.PRESET_SLOT_COUNT) { idx ->
+            val preset = presets[idx]
+            if (preset == null) {
+                module.res.getString(R.string.preset_slot_empty, idx + 1)
+            } else {
+                module.res.getString(
+                    R.string.preset_slot_filled,
+                    idx + 1,
+                    preset.name,
+                    preset.model.ifBlank { "-" },
+                )
+            }
+        }
+
+        AlertDialog.Builder(dialogContext())
+            .setTitle(module.res.getString(R.string.openai_presets_title))
+            .setItems(items) { _, slot ->
+                openPresetSlotActionDialog(slot, presets[slot]?.name)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun openPresetSlotActionDialog(slot: Int, existingName: String?) {
+        val actions = buildList {
+            if (existingName != null) {
+                add(module.res.getString(R.string.preset_action_apply))
+            }
+            add(module.res.getString(R.string.preset_action_save_current))
+            if (existingName != null) {
+                add(module.res.getString(R.string.preset_action_clear))
+            }
+        }
+
+        AlertDialog.Builder(dialogContext())
+            .setTitle(module.res.getString(R.string.preset_slot_title, slot + 1))
+            .setItems(actions.toTypedArray()) { _, which ->
+                val chosen = actions[which]
+                when (chosen) {
+                    module.res.getString(R.string.preset_action_apply) -> {
+                        val applied = ConfigTransfer.applySlot(slot)
+                        if (applied != null) {
+                            Toast.makeText(
+                                dialogContext(),
+                                module.res.getString(R.string.preset_applied_toast, applied.name),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            rebuildRootScreen()
+                        }
+                    }
+                    module.res.getString(R.string.preset_action_save_current) -> {
+                        openSavePresetNameDialog(slot, existingName)
+                    }
+                    module.res.getString(R.string.preset_action_clear) -> {
+                        ConfigTransfer.clearSlot(slot)
+                        Toast.makeText(
+                            dialogContext(),
+                            module.res.getString(R.string.preset_cleared_toast, slot + 1),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        rebuildRootScreen()
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun openSavePresetNameDialog(slot: Int, existingName: String?) {
+        val dialogContext = dialogContext()
+        val defaultName = existingName ?: module.config.openAiModel.ifBlank { "Preset ${slot + 1}" }
+        val input = EditText(dialogContext).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setText(defaultName)
+            setSelection(text?.length ?: 0)
+        }
+
+        val dialog = AlertDialog.Builder(dialogContext)
+            .setTitle(module.res.getString(R.string.preset_name_prompt, slot + 1))
+            .setView(wrapInputInContainer(dialogContext, input))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val name = input.text?.toString().orEmpty()
+                ConfigTransfer.saveCurrentToSlot(slot, name)
+                Toast.makeText(
+                    dialogContext(),
+                    module.res.getString(R.string.preset_saved_toast, slot + 1),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                rebuildRootScreen()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+
+        input.requestFocus()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+    }
+
+    private fun exportConfig() {
+        val appContext = dialogContext().applicationContext
+        Thread(
+            {
+                val result = ConfigTransfer.exportToClipboardAndDownloads(appContext)
+                mainHandler.post {
+                    result.onSuccess { path ->
+                        Toast.makeText(
+                            dialogContext(),
+                            module.res.getString(R.string.export_config_success, path),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }.onFailure { error ->
+                        val reason = error.message ?: "Unknown error"
+                        Toast.makeText(
+                            dialogContext(),
+                            module.res.getString(R.string.export_config_failed, reason),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            },
+            EXPORT_CONFIG_THREAD_NAME,
+        ).apply { isDaemon = true }.start()
+    }
+
+    private fun openImportConfigDialog() {
+        val dialogContext = dialogContext()
+        val prefill = ConfigTransfer.readClipboardJsonOrEmpty(dialogContext)
+        val input = EditText(dialogContext).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(false)
+            minLines = 6
+            maxLines = 14
+            gravity = Gravity.TOP or Gravity.START
+            isVerticalScrollBarEnabled = true
+            hint = module.res.getString(R.string.import_config_hint)
+            if (prefill.isNotEmpty()) {
+                setText(prefill)
+                setSelection(prefill.length)
+            }
+        }
+
+        val dialog = AlertDialog.Builder(dialogContext)
+            .setTitle(module.res.getString(R.string.import_config_title))
+            .setView(wrapInputInContainer(dialogContext, input))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val raw = input.text?.toString().orEmpty()
+                ConfigTransfer.importFromJson(raw)
+                    .onSuccess { count ->
+                        Toast.makeText(
+                            dialogContext(),
+                            module.res.getString(R.string.import_config_success, count),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        rebuildRootScreen()
+                    }
+                    .onFailure { error ->
+                        val reason = error.message ?: "Invalid JSON"
+                        Toast.makeText(
+                            dialogContext(),
+                            module.res.getString(R.string.import_config_failed, reason),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+
+        input.requestFocus()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
     }
 
     private fun clearLocalCache() {
@@ -450,6 +643,7 @@ internal class NativeSettingsPage(
         const val TAG = "NativeSettingsPage"
         const val CONNECTIVITY_TEST_THREAD_NAME = "PolyglotYT-ConnectivityTest"
         const val EXPORT_LOG_THREAD_NAME = "PolyglotYT-ExportLog"
+        const val EXPORT_CONFIG_THREAD_NAME = "PolyglotYT-ExportConfig"
         const val MAX_CONNECTIVITY_RESULT_LENGTH = 1000
     }
 }

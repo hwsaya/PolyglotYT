@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.settings.GlossaryManager
+import icu.nullptr.polyglot.settings.PromptDefaults
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
 import java.io.File
@@ -14,11 +16,14 @@ import java.util.concurrent.atomic.AtomicInteger
 object TranslationCache {
     private const val TAG = "TranslationCache"
     private const val DB_NAME = "translation_cache.db"
-    private const val DB_VERSION = 1
     private const val TABLE = "translations"
     private const val MAX_ENTRIES = 10_000
     private const val PRUNE_TARGET = 9_000
     private const val PRUNE_CHECK_INTERVAL = 100
+
+    private val whitespaceRegex = Regex("\\s+")
+    // Strips trailing non-question punctuation while strictly preserving '?' / '？' to keep question tone accurate.
+    private val trailingNonQuestionPunct = Regex("[.,!;:\\u2026。，！；：]+$")
 
     private val lock = Any()
     private val writeCounter = AtomicInteger(0)
@@ -104,20 +109,22 @@ object TranslationCache {
         normalizedTexts: List<String>,
     ): Map<String, String> {
         if (!module.config.localCacheEnabled || normalizedTexts.isEmpty()) return emptyMap()
-        val keyToText = LinkedHashMap<String, String>(normalizedTexts.size)
+        val keyToTexts = LinkedHashMap<String, MutableList<String>>(normalizedTexts.size)
         for (text in normalizedTexts) {
             if (text.isNotBlank()) {
-                keyToText[buildKey(sourceLanguage, targetLanguage, text)] = text
+                val key = buildKey(sourceLanguage, targetLanguage, text)
+                keyToTexts.getOrPut(key) { ArrayList(1) }.add(text)
             }
         }
-        if (keyToText.isEmpty()) return emptyMap()
+        if (keyToTexts.isEmpty()) return emptyMap()
 
         val result = LinkedHashMap<String, String>()
+        val hitKeys = ArrayList<String>()
         synchronized(lock) {
             val database = db ?: return emptyMap()
             val now = System.currentTimeMillis()
             runCatching {
-                for ((key, original) in keyToText) {
+                for ((key, originals) in keyToTexts) {
                     database.query(
                         TABLE,
                         arrayOf("translated"),
@@ -129,18 +136,20 @@ object TranslationCache {
                         "1",
                     ).use { cursor ->
                         if (cursor.moveToFirst()) {
-                            result[original] = cursor.getString(0)
+                            val translated = cursor.getString(0)
+                            hitKeys.add(key)
+                            for (original in originals) {
+                                result[original] = translated
+                            }
                         }
                     }
                 }
-                if (result.isNotEmpty()) {
+                if (hitKeys.isNotEmpty()) {
                     database.beginTransaction()
                     try {
                         val values = ContentValues(1).apply { put("last_used_at", now) }
-                        for ((key, original) in keyToText) {
-                            if (original in result) {
-                                database.update(TABLE, values, "cache_key = ?", arrayOf(key))
-                            }
+                        for (key in hitKeys) {
+                            database.update(TABLE, values, "cache_key = ?", arrayOf(key))
                         }
                         database.setTransactionSuccessful()
                     } finally {
@@ -226,23 +235,52 @@ object TranslationCache {
         logD(TAG, "Pruned $toDelete old translation cache entries")
     }
 
+    /**
+     * Normalizes text solely for cache-key lookup: lowercase, collapse whitespace,
+     * strip trailing non-question punctuation while keeping '?' / '？' intact.
+     */
+    internal fun normalizeForCacheKey(text: String): String {
+        val collapsed = text.trim().replace(whitespaceRegex, " ").lowercase(Locale.ROOT)
+        return collapsed.replace(trailingNonQuestionPunct, "").trim()
+    }
+
+    /**
+     * Includes provider, model, translation mode, active prompts, temperature, and active glossary
+     * in the cache key so changing any of them automatically invalidates old cached translations.
+     */
     private fun buildKey(
         sourceLanguage: String,
         targetLanguage: String,
         normalizedText: String,
     ): String {
-        val provider = module.config.provider.lowercase(Locale.ROOT)
-        val model = if (provider == ConfigManager.PROVIDER_OPENAI) {
-            module.config.openAiModel.trim()
+        val cfg = module.config
+        val provider = cfg.provider.lowercase(Locale.ROOT)
+        val openAiFingerprint = if (provider == ConfigManager.PROVIDER_OPENAI) {
+            val mode = cfg.openAiTranslationMode
+            val systemPrompt = cfg.openAiSystemPrompt.ifBlank { PromptDefaults.SYSTEM }.trim()
+            val activePrompt = if (mode == ConfigManager.TRANSLATION_MODE_BATCH_CONTEXT) {
+                cfg.openAiBatchPrompt.ifBlank { PromptDefaults.BATCH }.trim()
+            } else {
+                cfg.openAiUserPrompt.ifBlank { PromptDefaults.USER }.trim()
+            }
+            val temperature = cfg.openAiTemperature.trim()
+            val glossary = GlossaryManager.fingerprintSource()
+            listOf(
+                cfg.openAiModel.trim(),
+                mode,
+                temperature,
+                sha256("$systemPrompt\n$activePrompt\n$glossary").take(16),
+            ).joinToString("|")
         } else {
             ""
         }
+        val keyText = normalizeForCacheKey(normalizedText)
         val raw = listOf(
             provider,
-            model,
+            openAiFingerprint,
             sourceLanguage.trim().ifEmpty { "auto" }.lowercase(Locale.ROOT),
             targetLanguage.trim().lowercase(Locale.ROOT),
-            normalizedText,
+            keyText,
         ).joinToString("\n")
         return sha256(raw)
     }

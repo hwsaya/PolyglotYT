@@ -38,6 +38,53 @@ object PromptSettings {
         return if (valid) raw.trim() else module.res.getString(R.string.json_invalid)
     }
 
+    fun temperatureSummary(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return module.res.getString(R.string.temperature_model_default)
+        val value = trimmed.toDoubleOrNull()
+        return if (value != null && value in 0.0..2.0) {
+            trimmed
+        } else {
+            module.res.getString(R.string.temperature_invalid)
+        }
+    }
+
+    fun glossaryEntriesSummary(): String {
+        val count = GlossaryManager.parseEntries().size
+        return if (count == 0) {
+            module.res.getString(R.string.glossary_empty)
+        } else {
+            module.res.getString(R.string.glossary_entries_count, count)
+        }
+    }
+
+    fun dailyBudgetSummary(): String {
+        val budget = module.config.dailyTokenBudget
+        if (budget <= 0L) return module.res.getString(R.string.daily_budget_unlimited)
+        val todayTotal = TokenUsageTracker.snapshot().today.totalTokens
+        val budgetText = TokenUsageTracker.formatCompact(budget)
+        return if (todayTotal >= budget) {
+            module.res.getString(R.string.daily_budget_reached_summary, budgetText)
+        } else {
+            module.res.getString(
+                R.string.daily_budget_active_summary,
+                TokenUsageTracker.formatCompact(todayTotal),
+                budgetText,
+            )
+        }
+    }
+
+    fun presetsSummary(): String {
+        val saved = ConfigTransfer.loadPresets().filterNotNull()
+        if (saved.isEmpty()) return module.res.getString(R.string.presets_empty)
+        return module.res.getString(
+            R.string.presets_saved_summary,
+            saved.size,
+            ConfigTransfer.PRESET_SLOT_COUNT,
+            saved.joinToString(" / ") { it.name },
+        )
+    }
+
     fun cacheStatsSummary(): String {
         val stats = TranslationCache.stats()
         if (stats.entryCount <= 0L) {
@@ -49,11 +96,14 @@ object PromptSettings {
 
     fun tokenUsageSummary(): String {
         val snap = TokenUsageTracker.snapshot()
-        return module.res.getString(
-            R.string.token_usage_summary,
-            TokenUsageTracker.formatCompact(snap.today.totalTokens),
-            TokenUsageTracker.formatCompact(snap.total.totalTokens),
-        )
+        val todayText = TokenUsageTracker.formatCompact(snap.today.totalTokens)
+        val totalText = TokenUsageTracker.formatCompact(snap.total.totalTokens)
+        val budget = module.config.dailyTokenBudget
+        if (budget > 0L) {
+            val budgetText = TokenUsageTracker.formatCompact(budget)
+            return module.res.getString(R.string.token_usage_summary_with_budget, todayText, budgetText, totalText)
+        }
+        return module.res.getString(R.string.token_usage_summary, todayText, totalText)
     }
 
     fun tokenUsageDetailMessage(): String {

@@ -2,12 +2,14 @@ package icu.nullptr.polyglot.youtube.settings
 
 import android.text.InputType
 import icu.nullptr.polyglot.R
+import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.settings.SettingsOptions
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.FileLogger
+import icu.nullptr.polyglot.util.HookStatus
 
 /**
  * Custom settings nodes kept in a separate file from SettingsTree.kt to minimize merge conflicts.
@@ -19,6 +21,11 @@ internal object CustomSettingsNodes {
     private const val JSON_INPUT_TYPE =
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
 
+    private const val DECIMAL_INPUT_TYPE =
+        InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+
+    private const val INTEGER_INPUT_TYPE = InputType.TYPE_CLASS_NUMBER
+
     private fun isOpenAi(): Boolean =
         module.config.provider == ConfigManager.PROVIDER_OPENAI
 
@@ -28,8 +35,28 @@ internal object CustomSettingsNodes {
     private fun isSingleLineMode(): Boolean =
         isOpenAi() && module.config.openAiTranslationMode == ConfigManager.TRANSLATION_MODE_SINGLE_LINE
 
+    fun hookWarningNodes(): List<SettingsNode> =
+        listOf(
+            ActionSettingsNode(
+                key = "$ENTRY_KEY.hook_status_warning",
+                title = module.res.getString(R.string.hook_status_warning_title),
+                icon = SettingsIcon.Warning,
+                visible = { HookStatus.hasFailures() },
+                summary = { HookStatus.warningSummary() },
+                action = SettingsAction.ShowHookStatus,
+            ),
+        )
+
     fun openAiNodes(): List<SettingsNode> =
         listOf(
+            ActionSettingsNode(
+                key = "$ENTRY_KEY.openai_presets",
+                title = module.res.getString(R.string.openai_presets_title),
+                icon = SettingsIcon.Presets,
+                visible = ::isOpenAi,
+                summary = { PromptSettings.presetsSummary() },
+                action = SettingsAction.ManagePresets,
+            ),
             SelectionSettingsNode(
                 key = "$ENTRY_KEY.openai_translation_mode",
                 title = module.res.getString(R.string.openai_translation_mode),
@@ -43,7 +70,10 @@ internal object CustomSettingsNodes {
                         module.config.openAiTranslationMode,
                     )
                 },
-                onSelected = { module.config.openAiTranslationMode = it },
+                onSelected = {
+                    module.config.openAiTranslationMode = it
+                    TranslationScheduler.onConfigChanged()
+                },
             ),
             SelectionSettingsNode(
                 key = "$ENTRY_KEY.probe_lines",
@@ -93,7 +123,10 @@ internal object CustomSettingsNodes {
                     )
                 },
                 onSelected = { value ->
-                    value.toIntOrNull()?.let { module.config.batchSize = it }
+                    value.toIntOrNull()?.let {
+                        module.config.batchSize = it
+                        TranslationScheduler.onConfigChanged()
+                    }
                 },
             ),
             SelectionSettingsNode(
@@ -113,6 +146,19 @@ internal object CustomSettingsNodes {
                     value.toIntOrNull()?.let { module.config.prefetchChunks = it }
                 },
             ),
+            TextSettingsNode(
+                key = "$ENTRY_KEY.openai_temperature",
+                title = module.res.getString(R.string.openai_temperature),
+                icon = SettingsIcon.Temperature,
+                visible = ::isOpenAi,
+                inputType = DECIMAL_INPUT_TYPE,
+                value = { module.config.openAiTemperature },
+                summary = { PromptSettings.temperatureSummary(module.config.openAiTemperature) },
+                onSubmitted = {
+                    module.config.openAiTemperature = it.trim()
+                    TranslationScheduler.onConfigChanged()
+                },
+            ),
             SelectionSettingsNode(
                 key = "$ENTRY_KEY.openai_thinking",
                 title = module.res.getString(R.string.openai_thinking),
@@ -126,7 +172,10 @@ internal object CustomSettingsNodes {
                         module.config.openAiThinking,
                     )
                 },
-                onSelected = { module.config.openAiThinking = it },
+                onSelected = {
+                    module.config.openAiThinking = it
+                    TranslationScheduler.onConfigChanged()
+                },
             ),
             TextSettingsNode(
                 key = "$ENTRY_KEY.openai_thinking_off_params",
@@ -136,7 +185,10 @@ internal object CustomSettingsNodes {
                 inputType = JSON_INPUT_TYPE,
                 value = { module.config.openAiThinkingOffParams },
                 summary = { PromptSettings.paramsSummary(module.config.openAiThinkingOffParams) },
-                onSubmitted = { module.config.openAiThinkingOffParams = it.trim() },
+                onSubmitted = {
+                    module.config.openAiThinkingOffParams = it.trim()
+                    TranslationScheduler.onConfigChanged()
+                },
                 multiLine = true,
             ),
             TextSettingsNode(
@@ -147,7 +199,37 @@ internal object CustomSettingsNodes {
                 inputType = JSON_INPUT_TYPE,
                 value = { module.config.openAiThinkingOnParams },
                 summary = { PromptSettings.paramsSummary(module.config.openAiThinkingOnParams) },
-                onSubmitted = { module.config.openAiThinkingOnParams = it.trim() },
+                onSubmitted = {
+                    module.config.openAiThinkingOnParams = it.trim()
+                    TranslationScheduler.onConfigChanged()
+                },
+                multiLine = true,
+            ),
+            SwitchSettingsNode(
+                key = "$ENTRY_KEY.glossary_enabled",
+                title = module.res.getString(R.string.glossary_enabled),
+                icon = SettingsIcon.Glossary,
+                visible = ::isOpenAi,
+                checked = { module.config.glossaryEnabled },
+                summary = { SettingsOptions.enabledSummary(module.config.glossaryEnabled) },
+                onChanged = {
+                    module.config.glossaryEnabled = it
+                    TranslationScheduler.onConfigChanged()
+                },
+                rebuildsScreen = true,
+            ),
+            TextSettingsNode(
+                key = "$ENTRY_KEY.glossary_entries",
+                title = module.res.getString(R.string.glossary_entries_title),
+                icon = SettingsIcon.Prompt,
+                visible = { isOpenAi() && module.config.glossaryEnabled },
+                inputType = PROMPT_INPUT_TYPE,
+                value = { module.config.glossaryText },
+                summary = { PromptSettings.glossaryEntriesSummary() },
+                onSubmitted = {
+                    module.config.glossaryText = it.trim()
+                    TranslationScheduler.onConfigChanged()
+                },
                 multiLine = true,
             ),
             TextSettingsNode(
@@ -158,7 +240,10 @@ internal object CustomSettingsNodes {
                 inputType = PROMPT_INPUT_TYPE,
                 value = { module.config.openAiSystemPrompt },
                 summary = { PromptSettings.promptSummary(module.config.openAiSystemPrompt) },
-                onSubmitted = { module.config.openAiSystemPrompt = it.trim() },
+                onSubmitted = {
+                    module.config.openAiSystemPrompt = it.trim()
+                    TranslationScheduler.onConfigChanged()
+                },
                 multiLine = true,
             ),
             TextSettingsNode(
@@ -169,7 +254,10 @@ internal object CustomSettingsNodes {
                 inputType = PROMPT_INPUT_TYPE,
                 value = { module.config.openAiUserPrompt },
                 summary = { PromptSettings.promptSummary(module.config.openAiUserPrompt) },
-                onSubmitted = { module.config.openAiUserPrompt = it.trim() },
+                onSubmitted = {
+                    module.config.openAiUserPrompt = it.trim()
+                    TranslationScheduler.onConfigChanged()
+                },
                 multiLine = true,
             ),
             TextSettingsNode(
@@ -180,8 +268,30 @@ internal object CustomSettingsNodes {
                 inputType = PROMPT_INPUT_TYPE,
                 value = { module.config.openAiBatchPrompt },
                 summary = { PromptSettings.promptSummary(module.config.openAiBatchPrompt) },
-                onSubmitted = { module.config.openAiBatchPrompt = it.trim() },
+                onSubmitted = {
+                    module.config.openAiBatchPrompt = it.trim()
+                    TranslationScheduler.onConfigChanged()
+                },
                 multiLine = true,
+            ),
+        )
+
+    fun bilingualStyleNodes(): List<SettingsNode> =
+        listOf(
+            SwitchSettingsNode(
+                key = "$ENTRY_KEY.bilingual_style_enabled",
+                title = module.res.getString(R.string.bilingual_style_enabled),
+                icon = SettingsIcon.SubtitleStyle,
+                visible = { module.config.subtitleMode != ConfigManager.SUBTITLE_TRANSLATION_ONLY },
+                checked = { module.config.bilingualStyleEnabled },
+                summary = {
+                    if (module.config.bilingualStyleEnabled) {
+                        module.res.getString(R.string.bilingual_style_enabled_summary)
+                    } else {
+                        module.res.getString(R.string.disabled)
+                    }
+                },
+                onChanged = { module.config.bilingualStyleEnabled = it },
             ),
         )
 
@@ -214,6 +324,32 @@ internal object CustomSettingsNodes {
                 icon = SettingsIcon.TokenUsage,
                 summary = { PromptSettings.tokenUsageSummary() },
                 action = SettingsAction.ShowTokenUsage,
+            ),
+            TextSettingsNode(
+                key = "$ENTRY_KEY.daily_token_budget",
+                title = module.res.getString(R.string.daily_budget_title),
+                icon = SettingsIcon.Budget,
+                inputType = INTEGER_INPUT_TYPE,
+                value = { module.config.dailyTokenBudget.takeIf { it > 0L }?.toString().orEmpty() },
+                summary = { PromptSettings.dailyBudgetSummary() },
+                onSubmitted = { raw ->
+                    val parsed = raw.trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    module.config.dailyTokenBudget = parsed
+                },
+            ),
+            ActionSettingsNode(
+                key = "$ENTRY_KEY.export_config",
+                title = module.res.getString(R.string.export_config_title),
+                icon = SettingsIcon.ExportConfig,
+                summary = { module.res.getString(R.string.export_config_summary) },
+                action = SettingsAction.ExportConfig,
+            ),
+            ActionSettingsNode(
+                key = "$ENTRY_KEY.import_config",
+                title = module.res.getString(R.string.import_config_title),
+                icon = SettingsIcon.ImportConfig,
+                summary = { module.res.getString(R.string.import_config_summary) },
+                action = SettingsAction.ImportConfig,
             ),
             SwitchSettingsNode(
                 key = "$ENTRY_KEY.debug_log_enabled",

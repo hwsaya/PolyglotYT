@@ -2,6 +2,7 @@ package icu.nullptr.polyglot.translate
 
 import com.google.gson.JsonObject
 import com.tencent.mmkv.MMKV
+import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.util.logI
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -52,6 +53,12 @@ object TokenUsageTracker {
 
     private fun kv(): MMKV? =
         runCatching { MMKV.mmkvWithID(MMKV_ID) }.getOrNull()
+
+    fun isDailyBudgetExceeded(): Boolean {
+        val budget = runCatching { module.config.dailyTokenBudget }.getOrDefault(0L)
+        if (budget <= 0L) return false
+        return snapshot().today.totalTokens >= budget
+    }
 
     fun recordFromResponse(responseRoot: JsonObject, lineCount: Int) {
         val usage = responseRoot.get("usage")?.takeIf { it.isJsonObject }?.asJsonObject ?: return

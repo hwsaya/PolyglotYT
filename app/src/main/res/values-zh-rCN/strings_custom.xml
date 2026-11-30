@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="hook_status_warning_title">Hook 自检警告</string>
+    <string name="hook_status_warning_summary">YouTube %1$s · %2$s（点击查看详情）</string>
+    <string name="hook_status_detail_message">当前 YouTube 版本：%1$s\n\n%2$s\n\n部分 Hook 未能成功挂载，通常是因为 YouTube 更新导致内部类变动。</string>
+    <string name="openai_presets_title">模型快速预设</string>
+    <string name="presets_empty">点击保存或一键切换多套模型配置</string>
+    <string name="presets_saved_summary">已存 %1$d/%2$d：%3$s</string>
+    <string name="preset_slot_empty">槽位 %1$d（空）</string>
+    <string name="preset_slot_filled">槽位 %1$d：%2$s（%3$s）</string>
+    <string name="preset_slot_title">预设槽位 %1$d</string>
+    <string name="preset_action_apply">切换到此预设</string>
+    <string name="preset_action_save_current">将当前 OpenAI 配置保存到此槽位</string>
+    <string name="preset_action_clear">清空此槽位</string>
+    <string name="preset_name_prompt">为预设槽位 %1$d 命名</string>
+    <string name="preset_applied_toast">已切换预设：%1$s</string>
+    <string name="preset_saved_toast">已保存到预设槽位 %1$d</string>
+    <string name="preset_cleared_toast">已清空预设槽位 %1$d</string>
     <string name="openai_translation_mode">翻译模式</string>
     <string name="translation_mode_batch_context">批量上下文（推荐，更省 Token）</string>
     <string name="translation_mode_single_line">逐句兼容（无上下文）</string>
@@ -17,17 +33,26 @@
     <string name="seconds_recommended">%1$d 秒（推荐）</string>
     <string name="chunks_count">%1$d 块</string>
     <string name="chunks_count_recommended">%1$d 块（推荐）</string>
+    <string name="openai_temperature">Temperature（留空 = 跟随模型默认）</string>
+    <string name="temperature_model_default">跟随模型默认（不发送）</string>
+    <string name="temperature_invalid">数值无效（需 0.0~2.0），已忽略</string>
     <string name="openai_thinking">思考模式</string>
     <string name="thinking_default">默认（不附加参数）</string>
     <string name="thinking_off">关闭</string>
     <string name="thinking_on">开启</string>
     <string name="openai_thinking_off_params">关闭思考时附加的请求参数（JSON）</string>
     <string name="openai_thinking_on_params">开启思考时附加的请求参数（JSON）</string>
+    <string name="glossary_enabled">自定义术语表</string>
+    <string name="glossary_entries_title">术语表词条（每行一条：原文=译文）</string>
+    <string name="glossary_empty">未设置（示例：Paimon=派蒙）</string>
+    <string name="glossary_entries_count">已配置 %1$d 条词条</string>
     <string name="openai_system_prompt">系统提示词（留空 = 默认）</string>
     <string name="openai_user_prompt">单句提示词：可用 {{to}} {{origin}} {{context}}（留空 = 默认）</string>
     <string name="openai_batch_prompt">批量提示词：可用 {{to}}（留空 = 默认）</string>
     <string name="prompt_default">默认</string>
     <string name="json_invalid">JSON 格式无效，已忽略</string>
+    <string name="bilingual_style_enabled">双语字幕样式区分</string>
+    <string name="bilingual_style_enabled_summary">次要原文缩小并略微淡化（0.85x）</string>
     <string name="local_cache_enabled">本地翻译缓存</string>
     <string name="clear_local_cache">清空翻译缓存</string>
     <string name="local_cache_empty">暂无缓存</string>
@@ -35,9 +60,23 @@
     <string name="clear_local_cache_done">已清空 %1$d 条翻译缓存</string>
     <string name="token_usage_title">Token 用量统计</string>
     <string name="token_usage_summary">今日 %1$s · 累计 %2$s</string>
+    <string name="token_usage_summary_with_budget">今日 %1$s / %2$s · 累计 %3$s</string>
     <string name="token_usage_detail_message">今日（%1$s）\n• API 请求：%2$d 次\n• 输入 Token：%3$d（前缀缓存命中：%4$d）\n• 输出 Token：%5$d\n• 总计 Token：%6$d\n• 本地缓存省下：%7$d 句\n\n历史累计\n• API 请求：%8$d 次\n• 输入 Token：%9$d（前缀缓存命中：%10$d）\n• 输出 Token：%11$d\n• 总计 Token：%12$d\n• 本地缓存省下：%13$d 句</string>
     <string name="token_usage_reset">重置统计</string>
     <string name="token_usage_reset_done">Token 用量统计已重置</string>
+    <string name="daily_budget_title">每日 Token 上限（留空 = 不限）</string>
+    <string name="daily_budget_unlimited">不限制</string>
+    <string name="daily_budget_active_summary">今日已用 %1$s / %2$s</string>
+    <string name="daily_budget_reached_summary">已达上限（%1$s）· 今日已暂停新请求</string>
+    <string name="export_config_title">导出配置</string>
+    <string name="export_config_summary">复制 JSON 到剪贴板并备份至 Download/</string>
+    <string name="export_config_success">已复制到剪贴板并保存至 %1$s</string>
+    <string name="export_config_failed">文件保存失败（已复制到剪贴板）：%1$s</string>
+    <string name="import_config_title">导入配置</string>
+    <string name="import_config_summary">粘贴导出的 JSON 一键还原设置</string>
+    <string name="import_config_hint">在此粘贴 PolyglotYT 配置 JSON</string>
+    <string name="import_config_success">已导入 %1$d 项配置</string>
+    <string name="import_config_failed">导入失败：%1$s</string>
     <string name="debug_log_enabled">记录调试日志</string>
     <string name="export_debug_log">导出调试日志</string>
     <string name="clear_debug_log">清空调试日志</string>
@@ -47,4 +86,8 @@
     <string name="export_debug_log_success">已导出至 %1$s</string>
     <string name="export_debug_log_failed">导出失败：%1$s</string>
     <string name="clear_debug_log_done">调试日志已清空</string>
+    <string name="degrade_batch_fallback_single">PolyglotYT：批量漏翻 %1$d 句，已降级逐句补翻</string>
+    <string name="degrade_network_cooldown">PolyglotYT：翻译请求失败，%1$d 秒后自动重试</string>
+    <string name="degrade_api_key_missing">PolyglotYT：尚未配置 OpenAI API Key</string>
+    <string name="degrade_daily_budget_exceeded">PolyglotYT：今日已达 Token 上限（%1$s），已暂停 API 请求</string>
 </resources>

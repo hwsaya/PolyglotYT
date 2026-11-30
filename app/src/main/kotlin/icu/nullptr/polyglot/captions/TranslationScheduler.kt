@@ -5,6 +5,7 @@ import android.os.Looper
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.TranslationManager
+import icu.nullptr.polyglot.util.DegradeNotifier
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logV
 import java.util.Locale
@@ -14,7 +15,7 @@ import kotlin.math.abs
  * Demand-driven sliding-window translation scheduler.
  *
  * Decouples all session lifecycle, new-video detection, cold-start probing,
- * debounce, prefetch windowing, failure cooldown, and cancellation logic
+ * debounce, prefetch windowing, failure cooldown, hot config reload, and cancellation logic
  * from YouTube hook code so upstream hook updates merge cleanly.
  */
 object TranslationScheduler {
@@ -140,6 +141,7 @@ object TranslationScheduler {
             if (chunks.isNotEmpty()) return
 
             val newlyObserved = session.observeNewCues(cues)
+                .filterNot { SubtitleFilter.shouldSkip(it.normalizedText()) }
             if (newlyObserved.isEmpty()) return
 
             val now = System.currentTimeMillis()
@@ -225,7 +227,7 @@ object TranslationScheduler {
                 val endExclusive = minOf(cueIndex + probeLimit, timelineCues.size)
                 probeEndCueIndex = endExclusive - 1
                 val slice = timelineCues.subList(cueIndex, endExclusive)
-                    .filter { session.translationFor(it.text) == null }
+                    .filter { session.translationFor(it.text) == null && !SubtitleFilter.shouldSkip(it.normalizedText()) }
                 if (slice.isNotEmpty()) {
                     probeSlice = slice
                     probeBefore = timelineCues
@@ -277,6 +279,33 @@ object TranslationScheduler {
 
         for ((chunk, urgent) in chunksToDispatch) {
             dispatchChunk(chunk, dispatchGeneration, urgent)
+        }
+    }
+
+    /**
+     * Hot-reloads active video session when user changes model, prompts, mode, language,
+     * temperature, batch size, or switches quick presets — takes effect immediately upon returning to player.
+     */
+    fun onConfigChanged() {
+        synchronized(lock) {
+            cancelDebounceLocked()
+            sessionGeneration++
+            TranslationManager.cancelAll(sessionGeneration)
+
+            val savedCues = timelineCues
+            val session = sessionRef
+            session?.clear()
+
+            firstRenderMs = 0L
+            probeDispatched = false
+            probeEndCueIndex = -1
+            warmupUnlocked = false
+
+            if (savedCues.isNotEmpty()) {
+                session?.observeNewCues(savedCues)
+                rebuildChunksLocked(savedCues)
+            }
+            logD(TAG, "Hot-reloaded translation session after config change, gen=$sessionGeneration, chunks=${chunks.size}")
         }
     }
 
@@ -450,7 +479,9 @@ object TranslationScheduler {
 
     private fun dispatchChunk(chunk: SubtitleChunk, generation: Long, urgent: Boolean) {
         val session = sessionRef ?: return
-        val pending = chunk.cues.filter { session.translationFor(it.text) == null }
+        val pending = chunk.cues.filter {
+            session.translationFor(it.text) == null && !SubtitleFilter.shouldSkip(it.normalizedText())
+        }
         if (pending.isEmpty()) {
             synchronized(lock) {
                 if (generation == sessionGeneration) {
@@ -470,6 +501,7 @@ object TranslationScheduler {
             urgent = urgent,
             useBatch = useBatch,
             onFinished = { succeeded ->
+                var notifyDelaySec = 0L
                 synchronized(lock) {
                     if (generation != sessionGeneration) return@synchronized
                     if (succeeded) {
@@ -481,8 +513,12 @@ object TranslationScheduler {
                         val delay = (BASE_COOLDOWN_MS * chunk.failureCount).coerceAtMost(MAX_COOLDOWN_MS)
                         chunk.retryAfterMs = System.currentTimeMillis() + delay
                         chunk.state = ChunkState.COOLDOWN
+                        notifyDelaySec = delay / 1000L
                         logD(TAG, "Chunk #${chunk.index} entered cooldown for ${delay}ms (failures=${chunk.failureCount})")
                     }
+                }
+                if (notifyDelaySec > 0L) {
+                    DegradeNotifier.notifyChunkCooldown(notifyDelaySec)
                 }
             },
         )
@@ -504,7 +540,10 @@ object TranslationScheduler {
         }
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
         val targetLanguage = module.config.targetLanguage
-        val texts = cues.map { it.normalizedText() }.filter { it.isNotEmpty() }.distinct()
+        val texts = cues
+            .map { it.normalizedText() }
+            .filter { it.isNotEmpty() && !SubtitleFilter.shouldSkip(it) }
+            .distinct()
         if (texts.isEmpty()) {
             onFinished(true)
             return
@@ -553,11 +592,9 @@ object TranslationScheduler {
     }
 
     private fun findCueIndexLocked(normalizedText: String, nearMs: Long): Int {
-        // Fast exact match first.
         cueIndexByText[normalizedText]?.let { indices ->
             return closestCueIndexLocked(indices, nearMs)
         }
-        // Fallback: fragment contained in a multi-line cue.
         var bestIdx = -1
         var bestDist = Long.MAX_VALUE
         for (i in timelineCues.indices) {
@@ -591,8 +628,7 @@ object TranslationScheduler {
     private fun findChunkIndexForCueLocked(cueIndex: Int): Int {
         if (chunks.isEmpty() || cueIndex < 0) return -1
         val batchSize = module.config.batchSize.coerceIn(5, 50)
-        val estimated = (cueIndex / batchSize).coerceIn(0, chunks.lastIndex)
-        return estimated
+        return (cueIndex / batchSize).coerceIn(0, chunks.lastIndex)
     }
 
     private fun findChunkIndexForPlaybackLocked(positionMs: Long): Int {
@@ -631,7 +667,6 @@ object TranslationScheduler {
         val dstPrimary = dst.substringBefore('-')
         if (srcPrimary != dstPrimary) return false
 
-        // Distinguish Simplified vs Traditional Chinese if both specify script/region.
         if (srcPrimary == "zh") {
             val srcIsHant = src.contains("hant") || src.endsWith("-tw") || src.endsWith("-hk") || src.endsWith("-mo")
             val srcIsHans = src.contains("hans") || src.endsWith("-cn") || src.endsWith("-sg")
