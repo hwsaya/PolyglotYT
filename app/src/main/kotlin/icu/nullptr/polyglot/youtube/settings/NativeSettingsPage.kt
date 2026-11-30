@@ -223,11 +223,6 @@ internal class NativeSettingsPage(
         }
     }
 
-    fun detachFromHostRoot() {
-        clearActiveState()
-        toolbarTitle.restore()
-    }
-
     private fun clearActiveState() {
         cancelPendingReloadCallbacks()
         pendingAnchor = null
