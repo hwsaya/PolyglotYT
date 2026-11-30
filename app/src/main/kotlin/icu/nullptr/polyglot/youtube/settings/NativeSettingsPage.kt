@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 internal class NativeSettingsPage(
-    private val fragment: Any,
+    private var fragment: Any,
     private var rootScreen: Any,
     private val context: Context,
     private val classes: HostPreferenceClasses,
@@ -44,18 +44,16 @@ internal class NativeSettingsPage(
     val activity: Activity?,
 ) {
     private val toolbarTitle = HostToolbarTitle(activity, context.hostSettingsTitle())
-    private val backStack = ArrayDeque<ScreenState>()
+    private val backStackKeys = ArrayDeque<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val connectivityTestRunning = AtomicBoolean(false)
 
     private var currentScreen: ScreenState? = null
     private var systemBackCallback: OnBackInvokedCallback? = null
 
-    fun isBoundToFragment(target: Any): Boolean = fragment === target
-
     fun open() {
         toolbarTitle.capture()
-        backStack.clear()
+        backStackKeys.clear()
 
         val screen = renderScreen(PolyglotSettingsTree.root()) ?: return
         currentScreen = null
@@ -63,30 +61,43 @@ internal class NativeSettingsPage(
     }
 
     /**
-     * Called when YouTube asynchronously reloads its own root settings XML while our page is open.
-     * Updates the underlying rootScreen reference and keeps our active PolyglotYT page in the foreground.
+     * Called when YouTube asynchronously reloads its root settings (often creating a new Fragment
+     * inside the same SettingsActivity). Rebinds to the new Fragment and re-renders our active
+     * PolyglotYT screen onto the new Fragment's PreferenceManager so the user is never kicked out.
      */
-    fun onHostRootReloaded(newRootScreen: Any) {
+    fun onHostRootReloaded(newFragment: Any, newRootScreen: Any) {
+        val activeKey = currentScreen?.node?.key
+        val savedScroll = captureScrollParcelable()
+        fragment = newFragment
         rootScreen = newRootScreen
-        val active = currentScreen ?: return
-        val scrollHandle = captureScrollState()
-        if (adapter.showPreferenceScreen(fragment, active.screen)) {
-            toolbarTitle.show(active.node.title)
-            refreshSummaries()
-            restoreScrollState(scrollHandle)
+        if (activeKey == null) return
+
+        mainHandler.post {
+            val freshRoot = PolyglotSettingsTree.root()
+            val targetNode = findScreenNodeByKey(freshRoot, activeKey) ?: freshRoot
+            val rebuilt = renderScreen(targetNode) ?: return@post
+            currentScreen = rebuilt
+            if (adapter.showPreferenceScreen(fragment, rebuilt.screen)) {
+                toolbarTitle.show(rebuilt.node.title)
+                refreshSummaries()
+                restoreScrollParcelable(savedScroll)
+            }
         }
     }
 
     fun navigateBack(): Boolean {
-        val previous = if (backStack.isEmpty()) null else backStack.removeLast()
-        if (previous == null) {
+        val previousKey = if (backStackKeys.isEmpty()) null else backStackKeys.removeLast()
+        if (previousKey == null) {
             return returnToRoot()
         }
 
-        currentScreen = previous
-        val shown = adapter.showPreferenceScreen(fragment, previous.screen)
+        val freshRoot = PolyglotSettingsTree.root()
+        val targetNode = findScreenNodeByKey(freshRoot, previousKey) ?: freshRoot
+        val screen = renderScreen(targetNode) ?: return returnToRoot()
+        currentScreen = screen
+        val shown = adapter.showPreferenceScreen(fragment, screen.screen)
         if (shown) {
-            toolbarTitle.show(previous.node.title)
+            toolbarTitle.show(screen.node.title)
             refreshSummaries()
         }
         return shown
@@ -106,7 +117,7 @@ internal class NativeSettingsPage(
     }
 
     private fun clearActiveState() {
-        backStack.clear()
+        backStackKeys.clear()
         currentScreen = null
         unregisterSystemBackCallback()
         activity?.let { controller.deactivate(it) }
@@ -114,7 +125,7 @@ internal class NativeSettingsPage(
 
     private fun navigateTo(screen: ScreenState, pushCurrent: Boolean): Boolean {
         if (pushCurrent) {
-            currentScreen?.let { backStack.addLast(it) }
+            currentScreen?.node?.key?.let { backStackKeys.addLast(it) }
         }
 
         currentScreen = screen
@@ -150,7 +161,6 @@ internal class NativeSettingsPage(
             val preference = renderPreference(child) ?: continue
             if (adapter.addPreference(screen, preference, classes.preference)) {
                 if (child is SwitchSettingsNode) {
-                    // Re-sync after attachment so YouTube's default SharedPreferences never overwrites MMKV state.
                     adapter.syncSwitchChecked(context, classes, preference, child.checked())
                 }
                 rows += RenderedRow(node = child, preference = preference)
@@ -624,7 +634,7 @@ internal class NativeSettingsPage(
      */
     private fun rebuildCurrentScreen() {
         val active = currentScreen ?: return
-        val scrollHandle = captureScrollState()
+        val savedScroll = captureScrollParcelable()
         val freshRoot = PolyglotSettingsTree.root()
         val targetNode = findScreenNodeByKey(freshRoot, active.node.key) ?: freshRoot
         val screen = renderScreen(targetNode) ?: return
@@ -633,7 +643,7 @@ internal class NativeSettingsPage(
         if (adapter.showPreferenceScreen(fragment, screen.screen)) {
             toolbarTitle.show(screen.node.title)
             refreshSummaries()
-            restoreScrollState(scrollHandle)
+            restoreScrollParcelable(savedScroll)
         }
     }
 
@@ -647,26 +657,30 @@ internal class NativeSettingsPage(
         return null
     }
 
-    private fun captureScrollState(): SavedScrollState? =
+    private fun captureScrollParcelable(): Parcelable? =
         runCatching {
             val rootView = findFragmentRootView() ?: return@runCatching null
-            findScrollableLayoutManager(rootView)?.let { (listView, layoutManager, saveMethod, restoreMethod) ->
-                val state = saveMethod.invoke(layoutManager) as? Parcelable ?: return@let null
-                SavedScrollState(
-                    listView = listView,
-                    layoutManager = layoutManager,
-                    restoreMethod = restoreMethod,
-                    parcelable = state,
-                )
-            }
+            val binding = findScrollableLayoutManager(rootView) ?: return@runCatching null
+            binding.saveMethod.invoke(binding.layoutManager) as? Parcelable
         }.getOrNull()
 
-    private fun restoreScrollState(saved: SavedScrollState?) {
-        if (saved == null) return
-        saved.listView.post {
+    /**
+     * Re-queries the LIVE RecyclerView / LayoutManager AFTER PreferenceFragmentCompat finishes
+     * binding the new PreferenceScreen adapter, so we always restore onto the new list rather than a discarded one.
+     */
+    private fun restoreScrollParcelable(parcelable: Parcelable?) {
+        if (parcelable == null) return
+        val applyRestore = {
             runCatching {
-                saved.restoreMethod.invoke(saved.layoutManager, saved.parcelable)
+                val rootView = findFragmentRootView() ?: return@runCatching
+                val liveBinding = findScrollableLayoutManager(rootView) ?: return@runCatching
+                liveBinding.restoreMethod.invoke(liveBinding.layoutManager, parcelable)
             }
+        }
+        // First pass after PreferenceFragmentCompat's MSG_BIND_PREFERENCES, second pass after layout.
+        mainHandler.post {
+            applyRestore()
+            mainHandler.postDelayed({ applyRestore() }, 40L)
         }
     }
 
@@ -775,13 +789,6 @@ internal class NativeSettingsPage(
         val layoutManager: Any,
         val saveMethod: Method,
         val restoreMethod: Method,
-    )
-
-    private data class SavedScrollState(
-        val listView: View,
-        val layoutManager: Any,
-        val restoreMethod: Method,
-        val parcelable: Parcelable,
     )
 
     private data class ScreenState(

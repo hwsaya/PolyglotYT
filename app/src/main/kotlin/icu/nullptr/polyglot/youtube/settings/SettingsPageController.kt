@@ -27,15 +27,9 @@ internal class SettingsPageController(
             val classes = adapter.classesFor(classLoader)
             val activity = context.activityOrNull()
 
-            // If PolyglotYT settings page is currently open on this same fragment, YouTube just did an
-            // async root reload (e.g. account/experiment refresh). Keep our page open instead of kicking the user out!
-            val activeSameFragmentPage = activity
-                ?.let { activePagesByActivity[it] }
-                ?.takeIf { it.isBoundToFragment(fragment) }
-
-            if (activeSameFragmentPage == null) {
-                activity?.let { detachActivePageForHostRoot(it, resourceEntryName) }
-            }
+            // Match by Activity rather than Fragment identity because YouTube's async settings
+            // reload often recreates the Fragment instance inside the same SettingsActivity.
+            val activePage = activity?.let { activePagesByActivity[it] }
 
             fun createPage(): NativeSettingsPage =
                 NativeSettingsPage(
@@ -48,7 +42,7 @@ internal class SettingsPageController(
                     activity = activity,
                 )
 
-            val page = activeSameFragmentPage ?: createPage()
+            val page = activePage ?: createPage()
 
             val existingEntry = adapter.findPreferenceWithKey(rootScreen, ENTRY_KEY, classes)
             if (existingEntry != null) {
@@ -76,19 +70,13 @@ internal class SettingsPageController(
                 }
             }
 
-            if (activeSameFragmentPage != null) {
-                activeSameFragmentPage.onHostRootReloaded(rootScreen)
-                logD(TAG, "Kept PolyglotYT settings page active across host root reload in $resourceEntryName")
+            if (activePage != null) {
+                activePage.onHostRootReloaded(fragment, rootScreen)
+                logD(TAG, "Rebound active PolyglotYT settings page across host root reload in $resourceEntryName")
             }
         }.onFailure { e ->
             logW(TAG, "Unable to inject native settings entry into $resourceEntryName", e)
         }
-    }
-
-    private fun detachActivePageForHostRoot(activity: Activity, resourceEntryName: String) {
-        val page = activePagesByActivity[activity] ?: return
-        page.detachFromHostRoot()
-        logD(TAG, "Detached native settings page after host root reload in $resourceEntryName")
     }
 
     fun dispatchPreferenceClick(preference: Any): Boolean {
