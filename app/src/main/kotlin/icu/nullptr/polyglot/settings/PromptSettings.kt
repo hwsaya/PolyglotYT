@@ -27,6 +27,42 @@ object PromptDefaults {
 }
 
 object PromptSettings {
+    fun serviceScreenSummary(): String {
+        val providerLabel = SettingsOptions.providerLabel(module.config.provider)
+        if (module.config.provider == ConfigManager.PROVIDER_OPENAI) {
+            val model = module.config.openAiModel.trim().ifEmpty { module.res.getString(R.string.not_set) }
+            return "$providerLabel · $model"
+        }
+        return providerLabel
+    }
+
+    fun translationScreenSummary(): String {
+        val targetLang = SettingsOptions.languageLabel(module.config.targetLanguage)
+        if (module.config.provider == ConfigManager.PROVIDER_OPENAI) {
+            val modeLabel = if (module.config.openAiTranslationMode == ConfigManager.TRANSLATION_MODE_BATCH_CONTEXT) {
+                module.res.getString(R.string.translation_mode_batch_short)
+            } else {
+                module.res.getString(R.string.translation_mode_single_short)
+            }
+            return "$modeLabel · $targetLang"
+        }
+        val subtitleMode = SettingsOptions.subtitleModeLabel(module.config.subtitleMode)
+        return "$targetLang · $subtitleMode"
+    }
+
+    fun cacheUsageScreenSummary(): String {
+        val todayText = TokenUsageTracker.formatCompact(TokenUsageTracker.snapshot().today.totalTokens)
+        val cacheCount = TranslationCache.stats().entryCount
+        return module.res.getString(R.string.screen_cache_usage_summary, todayText, cacheCount)
+    }
+
+    fun diagnosticsScreenSummary(): String =
+        if (module.config.debugLogEnabled) {
+            module.res.getString(R.string.screen_diagnostics_summary_logging)
+        } else {
+            module.res.getString(R.string.screen_diagnostics_summary_default)
+        }
+
     fun promptSummary(value: String): String {
         if (value.isBlank()) return module.res.getString(R.string.prompt_default)
         return value.replace(Regex("\\s+"), " ").trim().take(60)
@@ -135,6 +171,22 @@ object PromptSettings {
         }
         return module.res.getString(R.string.debug_log_size, formatBytes(stats.sizeBytes))
     }
+
+    fun requestTimeoutOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption("15000", module.res.getString(R.string.seconds_int, 15)),
+            SettingsOption("30000", module.res.getString(R.string.seconds_recommended, 30)),
+            SettingsOption("45000", module.res.getString(R.string.seconds_int, 45)),
+            SettingsOption("60000", module.res.getString(R.string.seconds_int, 60)),
+        )
+
+    fun maxRetriesOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption("0", module.res.getString(R.string.retries_off)),
+            SettingsOption("1", module.res.getString(R.string.retries_recommended, 1)),
+            SettingsOption("2", module.res.getString(R.string.retries_count, 2)),
+            SettingsOption("3", module.res.getString(R.string.retries_count, 3)),
+        )
 
     fun translationModeOptions(): List<SettingsOption> =
         listOf(

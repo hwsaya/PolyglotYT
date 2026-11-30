@@ -26,7 +26,16 @@ internal class SettingsPageController(
             val classLoader = rootScreen.javaClass.classLoader ?: module.hostClassLoader
             val classes = adapter.classesFor(classLoader)
             val activity = context.activityOrNull()
-            activity?.let { detachActivePageForHostRoot(it, resourceEntryName) }
+
+            // If PolyglotYT settings page is currently open on this same fragment, YouTube just did an
+            // async root reload (e.g. account/experiment refresh). Keep our page open instead of kicking the user out!
+            val activeSameFragmentPage = activity
+                ?.let { activePagesByActivity[it] }
+                ?.takeIf { it.isBoundToFragment(fragment) }
+
+            if (activeSameFragmentPage == null) {
+                activity?.let { detachActivePageForHostRoot(it, resourceEntryName) }
+            }
 
             fun createPage(): NativeSettingsPage =
                 NativeSettingsPage(
@@ -39,33 +48,37 @@ internal class SettingsPageController(
                     activity = activity,
                 )
 
+            val page = activeSameFragmentPage ?: createPage()
+
             val existingEntry = adapter.findPreferenceWithKey(rootScreen, ENTRY_KEY, classes)
             if (existingEntry != null) {
-                nativePages[existingEntry] = createPage()
+                nativePages[existingEntry] = page
                 activity?.let { installBackHookForActivity(it) }
                 logI(TAG, "Rebound native settings entry in $resourceEntryName")
-                return
+            } else {
+                val entry = adapter.createPreference(
+                    context = context,
+                    classes = classes,
+                    key = ENTRY_KEY,
+                    title = ENTRY_TITLE,
+                    summary = null,
+                    icon = SettingsIcon.Entry,
+                    useIconLayout = true,
+                )
+                adapter.prepareOrderForTop(entry, context, classes.preference)
+                activity?.let { installBackHookForActivity(it) }
+
+                if (adapter.addPreference(rootScreen, entry, classes.preference)) {
+                    nativePages[entry] = page
+                    logD(TAG, "Injected native settings entry into $resourceEntryName")
+                } else {
+                    logW(TAG, "Unable to add native settings entry into $resourceEntryName")
+                }
             }
 
-            val entry = adapter.createPreference(
-                context = context,
-                classes = classes,
-                key = ENTRY_KEY,
-                title = ENTRY_TITLE,
-                summary = null,
-                icon = SettingsIcon.Entry,
-                useIconLayout = true,
-            )
-            adapter.prepareOrderForTop(entry, context, classes.preference)
-
-            val page = createPage()
-            activity?.let { installBackHookForActivity(it) }
-
-            if (adapter.addPreference(rootScreen, entry, classes.preference)) {
-                nativePages[entry] = page
-                logD(TAG, "Injected native settings entry into $resourceEntryName")
-            } else {
-                logW(TAG, "Unable to add native settings entry into $resourceEntryName")
+            if (activeSameFragmentPage != null) {
+                activeSameFragmentPage.onHostRootReloaded(rootScreen)
+                logD(TAG, "Kept PolyglotYT settings page active across host root reload in $resourceEntryName")
             }
         }.onFailure { e ->
             logW(TAG, "Unable to inject native settings entry into $resourceEntryName", e)

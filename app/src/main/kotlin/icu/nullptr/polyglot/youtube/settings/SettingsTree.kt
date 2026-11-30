@@ -1,9 +1,7 @@
 package icu.nullptr.polyglot.youtube.settings
 
-import android.text.InputType
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.captions.TranslationScheduler
-import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.SettingsOption
 import icu.nullptr.polyglot.settings.SettingsOptions
@@ -28,152 +26,10 @@ internal object PolyglotSettingsTree {
                         },
                     ),
                 )
-                add(
-                    ActionSettingsNode(
-                        key = "$ENTRY_KEY.test_connectivity",
-                        title = module.res.getString(R.string.test_connectivity),
-                        icon = SettingsIcon.NetworkCheck,
-                        summary = { module.res.getString(R.string.test_connectivity_summary) },
-                        action = SettingsAction.TestConnectivity,
-                    ),
-                )
-                add(
-                    SelectionSettingsNode(
-                        key = "$ENTRY_KEY.provider",
-                        title = module.res.getString(R.string.translation_service),
-                        icon = SettingsIcon.Service,
-                        options = SettingsOptions.providers,
-                        selectedValue = { module.config.provider },
-                        selectedLabel = { SettingsOptions.providerLabel(module.config.provider) },
-                        onSelected = {
-                            module.config.provider = it
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                add(
-                    TextSettingsNode(
-                        key = "$ENTRY_KEY.microsoft_endpoint",
-                        title = module.res.getString(R.string.microsoft_endpoint),
-                        icon = SettingsIcon.Endpoint,
-                        visible = { module.config.provider == ConfigManager.PROVIDER_MICROSOFT },
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
-                        value = { module.config.microsoftEndpoint },
-                        summary = { SettingsOptions.textOrNotSet(module.config.microsoftEndpoint) },
-                        onSubmitted = {
-                            module.config.microsoftEndpoint = it.trim()
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                add(
-                    TextSettingsNode(
-                        key = "$ENTRY_KEY.microsoft_api_key",
-                        title = module.res.getString(R.string.microsoft_api_key),
-                        icon = SettingsIcon.ApiKey,
-                        visible = { module.config.provider == ConfigManager.PROVIDER_MICROSOFT },
-                        inputType = InputType.TYPE_CLASS_TEXT or
-                            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-                            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
-                        value = { module.config.microsoftApiKey },
-                        summary = { SettingsOptions.secretSummary(module.config.microsoftApiKey) },
-                        onSubmitted = {
-                            module.config.microsoftApiKey = it.trim()
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                add(
-                    TextSettingsNode(
-                        key = "$ENTRY_KEY.microsoft_region",
-                        title = module.res.getString(R.string.microsoft_region),
-                        icon = SettingsIcon.Language,
-                        visible = { module.config.provider == ConfigManager.PROVIDER_MICROSOFT },
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
-                        value = { module.config.microsoftRegion },
-                        summary = { SettingsOptions.textOrNotSet(module.config.microsoftRegion) },
-                        onSubmitted = {
-                            module.config.microsoftRegion = it.trim()
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                add(
-                    TextSettingsNode(
-                        key = "$ENTRY_KEY.openai_endpoint",
-                        title = module.res.getString(R.string.openai_endpoint),
-                        icon = SettingsIcon.Endpoint,
-                        visible = { module.config.provider == ConfigManager.PROVIDER_OPENAI },
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
-                        value = { module.config.openAiEndpoint },
-                        summary = { SettingsOptions.textOrNotSet(module.config.openAiEndpoint) },
-                        onSubmitted = {
-                            module.config.openAiEndpoint = it.trim()
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                add(
-                    TextSettingsNode(
-                        key = "$ENTRY_KEY.openai_api_key",
-                        title = module.res.getString(R.string.openai_api_key),
-                        icon = SettingsIcon.ApiKey,
-                        visible = { module.config.provider == ConfigManager.PROVIDER_OPENAI },
-                        inputType = InputType.TYPE_CLASS_TEXT or
-                            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-                            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
-                        value = { module.config.openAiApiKey },
-                        summary = { SettingsOptions.secretSummary(module.config.openAiApiKey) },
-                        onSubmitted = {
-                            module.config.openAiApiKey = it.trim()
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                add(
-                    TextSettingsNode(
-                        key = "$ENTRY_KEY.openai_model",
-                        title = module.res.getString(R.string.openai_model),
-                        icon = SettingsIcon.Model,
-                        visible = { module.config.provider == ConfigManager.PROVIDER_OPENAI },
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
-                        value = { module.config.openAiModel },
-                        summary = { SettingsOptions.textOrNotSet(module.config.openAiModel) },
-                        onSubmitted = {
-                            module.config.openAiModel = it.trim()
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                addAll(CustomSettingsNodes.openAiNodes())
-                add(
-                    SelectionSettingsNode(
-                        key = "$ENTRY_KEY.target_language",
-                        title = module.res.getString(R.string.target_language),
-                        icon = SettingsIcon.Language,
-                        options = SettingsOptions.targetLanguages,
-                        selectedValue = { module.config.targetLanguage },
-                        selectedLabel = { SettingsOptions.languageLabel(module.config.targetLanguage) },
-                        onSelected = {
-                            module.config.targetLanguage = it
-                            TranslationScheduler.onConfigChanged()
-                        },
-                    ),
-                )
-                add(
-                    SelectionSettingsNode(
-                        key = "$ENTRY_KEY.subtitle_mode",
-                        title = module.res.getString(R.string.subtitle_mode),
-                        icon = SettingsIcon.Subtitle,
-                        options = SettingsOptions.subtitleMode,
-                        selectedValue = { module.config.subtitleMode },
-                        selectedLabel = { SettingsOptions.subtitleModeLabel(module.config.subtitleMode) },
-                        onSelected = { module.config.subtitleMode = it },
-                    ),
-                )
-                addAll(CustomSettingsNodes.bilingualStyleNodes())
-                addAll(CustomSettingsNodes.cacheNodes())
-                addAll(CustomSettingsNodes.diagnosticsNodes())
+                add(CustomSettingsNodes.serviceScreen())
+                add(CustomSettingsNodes.translationScreen())
+                add(CustomSettingsNodes.cacheUsageScreen())
+                add(CustomSettingsNodes.diagnosticsScreen())
             },
         )
 }
@@ -190,6 +46,7 @@ internal data class SettingsScreenNode(
     override val title: CharSequence,
     override val icon: SettingsIcon? = null,
     override val visible: () -> Boolean = { true },
+    val summary: (() -> CharSequence)? = null,
     val children: List<SettingsNode>,
 ) : SettingsNode
 
@@ -254,7 +111,7 @@ internal fun SettingsNode.summary(): CharSequence? =
         is SelectionSettingsNode -> selectedLabel()
         is TextSettingsNode -> summary()
         is ActionSettingsNode -> summary()
-        is SettingsScreenNode -> null
+        is SettingsScreenNode -> summary?.invoke()
     }
 
 internal enum class SettingsIcon(val drawableRes: Int) {
@@ -288,4 +145,7 @@ internal enum class SettingsIcon(val drawableRes: Int) {
     Glossary(R.drawable.outline_menu_book_24),
     Budget(R.drawable.outline_savings_24),
     SubtitleStyle(R.drawable.outline_format_size_24),
+    Diagnostics(R.drawable.outline_build_24),
+    Timeout(R.drawable.outline_hourglass_24),
+    Retry(R.drawable.outline_refresh_24),
 }

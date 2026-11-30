@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="screen_service_title">Translation service</string>
+    <string name="screen_translation_title">Translation settings</string>
+    <string name="screen_cache_usage_title">Cache &amp; usage</string>
+    <string name="screen_diagnostics_title">Diagnostics &amp; tools</string>
+    <string name="screen_cache_usage_summary">Today %1$s · %2$d cached</string>
+    <string name="screen_diagnostics_summary_default">Config backup and debug logs</string>
+    <string name="screen_diagnostics_summary_logging">Debug logging ON · Config backup</string>
+    <string name="translation_mode_batch_short">Batch context</string>
+    <string name="translation_mode_single_short">Single-line</string>
+    <string name="request_timeout_title">Request timeout</string>
+    <string name="max_retries_title">Max retries</string>
+    <string name="retries_off">0 (no retries)</string>
+    <string name="retries_count">%1$d retries</string>
+    <string name="retries_recommended">%1$d retry (recommended)</string>
     <string name="hook_status_warning_title">Hook self-check warning</string>
     <string name="hook_status_warning_summary">YouTube %1$s · %2$s (tap for details)</string>
     <string name="hook_status_detail_message">YouTube version: %1$s\n\n%2$s\n\nSome hooks failed to attach. This usually means YouTube updated its internal classes.</string>

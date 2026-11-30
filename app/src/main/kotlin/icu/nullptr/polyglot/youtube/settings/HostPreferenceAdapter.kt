@@ -67,6 +67,19 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             }
         }
 
+    /**
+     * Re-applies the authoritative MMKV checked state after a SwitchPreference is attached to
+     * PreferenceScreen so stale values from YouTube's default SharedPreferences never override it.
+     */
+    fun syncSwitchChecked(
+        context: Context,
+        classes: HostPreferenceClasses,
+        preference: Any,
+        checked: Boolean,
+    ) {
+        preference.setSwitchChecked(context, classes.switchPreference, checked)
+    }
+
     fun createPreferenceScreen(
         fragment: Any,
         context: Context,
@@ -472,6 +485,7 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             }
             .toList()
 
+        var fallbackMatch: Method? = null
         for (method in candidates) {
             val preference = constructor.newInstance(context)
             val before = preference.booleanFieldValues()
@@ -492,11 +506,19 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 method.invoke(preference, false)
                 preference.booleanFieldValues()
             }.getOrNull() ?: continue
-            if (changedToTrue.any { afterFalse[it] == false }) {
+            val reverted = changedToTrue.filter { afterFalse[it] == false }
+            if (reverted.isEmpty()) continue
+
+            // TwoStatePreference.setChecked(true) flips BOTH mChecked and mCheckedSet (size >= 2),
+            // and setChecked(false) flips only mChecked back while mCheckedSet stays true.
+            if (changedToTrue.size >= 2 && reverted.size == 1) {
                 return method
             }
+            if (fallbackMatch == null) {
+                fallbackMatch = method
+            }
         }
-        return null
+        return fallbackMatch
     }
 
     private fun Any.booleanFieldValues(): Map<Field, Boolean> =

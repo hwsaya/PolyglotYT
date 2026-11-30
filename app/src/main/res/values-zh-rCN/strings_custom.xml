@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="screen_service_title">翻译服务</string>
+    <string name="screen_translation_title">翻译设置</string>
+    <string name="screen_cache_usage_title">缓存与用量</string>
+    <string name="screen_diagnostics_title">诊断与工具</string>
+    <string name="screen_cache_usage_summary">今日 %1$s · 已缓存 %2$d 条</string>
+    <string name="screen_diagnostics_summary_default">配置备份与调试日志</string>
+    <string name="screen_diagnostics_summary_logging">调试日志已开启 · 配置备份</string>
+    <string name="translation_mode_batch_short">批量上下文</string>
+    <string name="translation_mode_single_short">逐句兼容</string>
+    <string name="request_timeout_title">请求超时</string>
+    <string name="max_retries_title">最大重试次数</string>
+    <string name="retries_off">0 次（不重试）</string>
+    <string name="retries_count">%1$d 次</string>
+    <string name="retries_recommended">%1$d 次（推荐）</string>
     <string name="hook_status_warning_title">Hook 自检警告</string>
     <string name="hook_status_warning_summary">YouTube %1$s · %2$s（点击查看详情）</string>
     <string name="hook_status_detail_message">当前 YouTube 版本：%1$s\n\n%2$s\n\n部分 Hook 未能成功挂载，通常是因为 YouTube 更新导致内部类变动。</string>

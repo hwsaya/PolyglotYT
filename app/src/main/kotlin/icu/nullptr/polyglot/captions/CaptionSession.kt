@@ -14,13 +14,20 @@ class CaptionSession {
         return translations[normalize(original)]
     }
 
+    /**
+     * Fuzzy fragment lookup used ONLY when exact lookup fails.
+     * Guards against short words (e.g. "Yes", "No", "OK") or mid-word substrings hijacking unrelated cues.
+     */
     fun translatedCueContaining(fragment: String?): CaptionTranslation? {
         val normalized = normalize(fragment.orEmpty())
-        if (normalized.isEmpty()) return null
+        if (normalized.length < MIN_CONTAINING_FRAGMENT_LENGTH) return null
 
         for (cue in observedCues.values) {
             val cueText = cue.normalizedText()
-            if (cueText == normalized || !cueText.contains(normalized)) continue
+            if (cueText == normalized) continue
+            val matchIndex = cueText.indexOf(normalized)
+            if (matchIndex < 0) continue
+            if (!hasCleanBoundary(cueText, matchIndex, normalized.length)) continue
 
             val translated = translations[cueText] ?: continue
             return CaptionTranslation(cueText, translated)
@@ -70,11 +77,28 @@ class CaptionSession {
 
     fun observedCueCount(): Int = observedCueCounter.get()
 
+    private fun hasCleanBoundary(cueText: String, start: Int, length: Int): Boolean {
+        val end = start + length
+        val startChar = cueText[start]
+        val endChar = cueText[end - 1]
+        if (startChar.isAsciiWordChar() && start > 0 && cueText[start - 1].isAsciiWordChar()) {
+            return false
+        }
+        if (endChar.isAsciiWordChar() && end < cueText.length && cueText[end].isAsciiWordChar()) {
+            return false
+        }
+        return true
+    }
+
+    private fun Char.isAsciiWordChar(): Boolean =
+        (this in 'a'..'z') || (this in 'A'..'Z') || (this in '0'..'9')
+
     private fun normalize(text: String): String =
         CaptionCue.normalize(text)
 
     private companion object {
         const val RENDERED_TEXT_LOG_INTERVAL_MS = 30_000L
+        const val MIN_CONTAINING_FRAGMENT_LENGTH = 4
     }
 
     data class CaptionTranslation(

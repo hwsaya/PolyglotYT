@@ -99,13 +99,11 @@ object TranslationScheduler {
                 overlapRatio(incomingTexts, timelineTextSet) >= SAME_VIDEO_OVERLAP_THRESHOLD
 
             if (isSameVideoReload) {
-                // Quality/audio reload of the same video: keep session, translations, and in-flight work.
                 session.observeNewCues(sorted)
                 logV(TAG, "Ignored same-video timeline reload, cues=${sorted.size}")
                 return
             }
 
-            // New video detected (even if source language is unchanged).
             resetSessionLocked(clearSession = true)
             session.observeNewCues(sorted)
 
@@ -119,30 +117,32 @@ object TranslationScheduler {
 
     /**
      * Called when YouTube pushes live/overlay cues (e.g. Shorts, live streams, rolling ASR).
-     * Ignored when a full timeline is already active to prevent duplicate requests.
+     * Returns the number of genuinely new cues observed (for clean logging without duplicate spam).
      */
     fun onOverlayObserved(
         cues: List<CaptionCue>,
         session: CaptionSession,
         onTranslated: (original: String, source: String) -> Unit,
-    ) {
-        if (cues.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return
+    ): Int {
+        if (cues.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return 0
 
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
-        if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return
+        if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return 0
 
         val toTranslate: List<CaptionCue>
         val generation: Long
+        val newCueCount: Int
         synchronized(lock) {
             sessionRef = session
             refreshCallback = onTranslated
 
             // When a timeline is present, sliding window drives everything.
-            if (chunks.isNotEmpty()) return
+            if (chunks.isNotEmpty()) return 0
 
             val newlyObserved = session.observeNewCues(cues)
-                .filterNot { SubtitleFilter.shouldSkip(it.normalizedText()) }
-            if (newlyObserved.isEmpty()) return
+            newCueCount = newlyObserved.size
+            val translatable = newlyObserved.filterNot { SubtitleFilter.shouldSkip(it.normalizedText()) }
+            if (translatable.isEmpty()) return newCueCount
 
             val now = System.currentTimeMillis()
             if (firstRenderMs == 0L) {
@@ -152,29 +152,31 @@ object TranslationScheduler {
 
             generation = sessionGeneration
             toTranslate = if (warmupUnlocked) {
-                newlyObserved
+                translatable
             } else {
                 val probeLimit = effectiveProbeLines()
                 if (!probeDispatched && probeLimit > 0) {
                     probeDispatched = true
-                    newlyObserved.take(probeLimit)
+                    translatable.take(probeLimit)
                 } else {
                     emptyList()
                 }
             }
         }
 
-        if (toTranslate.isEmpty()) return
-        dispatchCueSlice(
-            cues = toTranslate,
-            contextBefore = emptyList(),
-            contextAfter = emptyList(),
-            source = "overlay",
-            generation = generation,
-            urgent = true,
-            useBatch = false,
-            onFinished = {},
-        )
+        if (toTranslate.isNotEmpty()) {
+            dispatchCueSlice(
+                cues = toTranslate,
+                contextBefore = emptyList(),
+                contextAfter = emptyList(),
+                source = "overlay",
+                generation = generation,
+                urgent = true,
+                useBatch = false,
+                onFinished = {},
+            )
+        }
+        return newCueCount
     }
 
     /**
@@ -219,8 +221,6 @@ object TranslationScheduler {
                 scheduleDebounceUnlockLocked(generation = sessionGeneration)
             }
 
-            // 1. Cold-start probe: immediately translate a tiny slice around the first rendered cue
-            // (works both from 0:00 and when resuming from the middle of a video).
             val probeLimit = effectiveProbeLines()
             if (!probeDispatched && probeLimit > 0) {
                 probeDispatched = true
@@ -240,7 +240,6 @@ object TranslationScheduler {
                 }
             }
 
-            // 2. Speed-aware early unlock (e.g. 2x playback reaching the last probe cue).
             val debounceMs = module.config.debounceMs.coerceAtLeast(0L)
             if (!warmupUnlocked) {
                 val elapsed = now - firstRenderMs
@@ -253,7 +252,6 @@ object TranslationScheduler {
                 }
             }
 
-            // 3. Sliding window dispatch once unlocked.
             if (warmupUnlocked) {
                 val currentChunkIdx = findChunkIndexForCueLocked(cueIndex)
                 if (currentChunkIdx >= 0) {
@@ -458,7 +456,6 @@ object TranslationScheduler {
         val prefetchCount = if (isBatchContextActive()) {
             module.config.prefetchChunks.coerceIn(0, 3)
         } else {
-            // In single-line compatibility mode, keep at most 1 chunk ahead to stay light.
             module.config.prefetchChunks.coerceIn(0, 1)
         }
         val lastIdx = minOf(currentChunkIdx + prefetchCount, chunks.lastIndex)
@@ -574,7 +571,6 @@ object TranslationScheduler {
                 onFinished(false)
             }
         } else {
-            // Single-line mode (or Google/Microsoft providers): still check SQLite cache & respect generation.
             val submitted = TranslationManager.translateSliceIndividuallyAsync(
                 texts = texts,
                 context = "YouTube subtitle $source",

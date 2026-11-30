@@ -19,9 +19,7 @@ object SettingsHook : BaseHook {
 
     override fun install(dexkit: DexKitBridge): Int {
         val methods = dexkit.resolvePreferenceMethods()
-
-
-        val preferenceAdapter = HostPreferenceAdapter(dexkit.resolvePreferenceMethods())
+        val preferenceAdapter = HostPreferenceAdapter(methods)
         pageController = SettingsPageController(preferenceAdapter)
 
         var installed = 0

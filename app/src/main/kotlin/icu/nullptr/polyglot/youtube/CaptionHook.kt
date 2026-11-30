@@ -123,6 +123,12 @@ object CaptionHook : BaseHook {
 
                 TranslationScheduler.onRenderedText(normalizedOriginal, session, ::refreshVisibleRenderers)
 
+                // Exact match takes priority so short cues (e.g. "Yes", "No") never get hijacked by fuzzy substring lookup.
+                val formatted = formatCaption(original)
+                if (formatted !== original && formatted.toString() != original.toString()) {
+                    return@hook chain.proceed(arrayOf(formatted))
+                }
+
                 session.translatedCueContaining(normalizedOriginal)?.let { translation ->
                     val replacement = replacementForTranslatedCue(
                         cueText = translation.original,
@@ -132,12 +138,7 @@ object CaptionHook : BaseHook {
                     return@hook chain.proceed(arrayOf(replacement))
                 }
 
-                val formatted = formatCaption(original)
-                if (formatted === original || formatted.toString() == original.toString()) {
-                    chain.proceed()
-                } else {
-                    chain.proceed(arrayOf(formatted))
-                }
+                chain.proceed()
             }
 
             logD(name, "Hooked caption renderer: ${method.shortName()}")
@@ -192,8 +193,8 @@ object CaptionHook : BaseHook {
                 if (module.config.enabled) {
                     val cues = extractCueList(chain.getArg(0))
                     if (cues.isNotEmpty()) {
-                        TranslationScheduler.onOverlayObserved(cues, session, ::refreshVisibleRenderers)
-                        logObservedCueCount(cues.size, source = "overlay")
+                        val newCount = TranslationScheduler.onOverlayObserved(cues, session, ::refreshVisibleRenderers)
+                        logObservedCueCount(newCount, source = "overlay")
                     }
                 }
                 chain.proceed()

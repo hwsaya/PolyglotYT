@@ -6,8 +6,10 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Parcelable
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
@@ -26,13 +28,15 @@ import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.HookStatus
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 internal class NativeSettingsPage(
     private val fragment: Any,
-    private val rootScreen: Any,
+    private var rootScreen: Any,
     private val context: Context,
     private val classes: HostPreferenceClasses,
     private val adapter: HostPreferenceAdapter,
@@ -47,6 +51,8 @@ internal class NativeSettingsPage(
     private var currentScreen: ScreenState? = null
     private var systemBackCallback: OnBackInvokedCallback? = null
 
+    fun isBoundToFragment(target: Any): Boolean = fragment === target
+
     fun open() {
         toolbarTitle.capture()
         backStack.clear()
@@ -54,6 +60,21 @@ internal class NativeSettingsPage(
         val screen = renderScreen(PolyglotSettingsTree.root()) ?: return
         currentScreen = null
         navigateTo(screen, pushCurrent = false)
+    }
+
+    /**
+     * Called when YouTube asynchronously reloads its own root settings XML while our page is open.
+     * Updates the underlying rootScreen reference and keeps our active PolyglotYT page in the foreground.
+     */
+    fun onHostRootReloaded(newRootScreen: Any) {
+        rootScreen = newRootScreen
+        val active = currentScreen ?: return
+        val scrollHandle = captureScrollState()
+        if (adapter.showPreferenceScreen(fragment, active.screen)) {
+            toolbarTitle.show(active.node.title)
+            refreshSummaries()
+            restoreScrollState(scrollHandle)
+        }
     }
 
     fun navigateBack(): Boolean {
@@ -128,6 +149,10 @@ internal class NativeSettingsPage(
             if (!child.visible()) continue
             val preference = renderPreference(child) ?: continue
             if (adapter.addPreference(screen, preference, classes.preference)) {
+                if (child is SwitchSettingsNode) {
+                    // Re-sync after attachment so YouTube's default SharedPreferences never overwrites MMKV state.
+                    adapter.syncSwitchChecked(context, classes, preference, child.checked())
+                }
                 rows += RenderedRow(node = child, preference = preference)
             }
         }
@@ -148,7 +173,7 @@ internal class NativeSettingsPage(
                 onChanged = { checked ->
                     node.onChanged(checked)
                     if (node.rebuildsScreen) {
-                        rebuildRootScreen()
+                        mainHandler.post { rebuildCurrentScreen() }
                     } else {
                         refreshSummaries()
                     }
@@ -193,7 +218,23 @@ internal class NativeSettingsPage(
                     true
                 }
             }
-            is SettingsScreenNode -> null
+            is SettingsScreenNode -> adapter.createPreference(
+                context = context,
+                classes = classes,
+                key = node.key,
+                title = node.title,
+                icon = node.icon,
+                summary = node.summary?.invoke(),
+            ).also { preference ->
+                controller.registerClickHandler(preference) {
+                    val freshNode = findScreenNodeByKey(PolyglotSettingsTree.root(), node.key) ?: node
+                    val subScreen = renderScreen(freshNode)
+                    if (subScreen != null) {
+                        navigateTo(subScreen, pushCurrent = true)
+                    }
+                    true
+                }
+            }
         }
 
     private fun openSelectionDialog(node: SelectionSettingsNode) {
@@ -206,7 +247,7 @@ internal class NativeSettingsPage(
                 val option = node.options.getOrNull(which) ?: return@setSingleChoiceItems
                 if (option.value != node.selectedValue()) {
                     node.onSelected(option.value)
-                    rebuildRootScreen()
+                    rebuildCurrentScreen()
                 } else {
                     refreshSummaries()
                 }
@@ -239,7 +280,7 @@ internal class NativeSettingsPage(
             .setView(container)
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 node.onSubmitted(input.text?.toString().orEmpty())
-                rebuildRootScreen()
+                rebuildCurrentScreen()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -334,7 +375,7 @@ internal class NativeSettingsPage(
                                 module.res.getString(R.string.preset_applied_toast, applied.name),
                                 Toast.LENGTH_SHORT,
                             ).show()
-                            rebuildRootScreen()
+                            rebuildCurrentScreen()
                         }
                     }
                     module.res.getString(R.string.preset_action_save_current) -> {
@@ -347,7 +388,7 @@ internal class NativeSettingsPage(
                             module.res.getString(R.string.preset_cleared_toast, slot + 1),
                             Toast.LENGTH_SHORT,
                         ).show()
-                        rebuildRootScreen()
+                        rebuildCurrentScreen()
                     }
                 }
             }
@@ -376,7 +417,7 @@ internal class NativeSettingsPage(
                     module.res.getString(R.string.preset_saved_toast, slot + 1),
                     Toast.LENGTH_SHORT,
                 ).show()
-                rebuildRootScreen()
+                rebuildCurrentScreen()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -442,7 +483,7 @@ internal class NativeSettingsPage(
                             module.res.getString(R.string.import_config_success, count),
                             Toast.LENGTH_SHORT,
                         ).show()
-                        rebuildRootScreen()
+                        rebuildCurrentScreen()
                     }
                     .onFailure { error ->
                         val reason = error.message ?: "Invalid JSON"
@@ -467,7 +508,7 @@ internal class NativeSettingsPage(
             module.res.getString(R.string.clear_local_cache_done, cleared),
             Toast.LENGTH_SHORT,
         ).show()
-        rebuildRootScreen()
+        rebuildCurrentScreen()
     }
 
     private fun showTokenUsageDialog() {
@@ -520,7 +561,7 @@ internal class NativeSettingsPage(
             module.res.getString(R.string.clear_debug_log_done),
             Toast.LENGTH_SHORT,
         ).show()
-        rebuildRootScreen()
+        rebuildCurrentScreen()
     }
 
     private fun testConnectivity() {
@@ -577,15 +618,116 @@ internal class NativeSettingsPage(
                 else text.take(MAX_CONNECTIVITY_RESULT_LENGTH) + "..."
             }
 
-    private fun rebuildRootScreen() {
-        val screen = renderScreen(PolyglotSettingsTree.root()) ?: return
+    /**
+     * Rebuilds whichever screen (root or sub-screen) is currently active without discarding
+     * the back stack or losing the user's scroll position.
+     */
+    private fun rebuildCurrentScreen() {
+        val active = currentScreen ?: return
+        val scrollHandle = captureScrollState()
+        val freshRoot = PolyglotSettingsTree.root()
+        val targetNode = findScreenNodeByKey(freshRoot, active.node.key) ?: freshRoot
+        val screen = renderScreen(targetNode) ?: return
         currentScreen = screen
-        backStack.clear()
 
         if (adapter.showPreferenceScreen(fragment, screen.screen)) {
             toolbarTitle.show(screen.node.title)
             refreshSummaries()
+            restoreScrollState(scrollHandle)
         }
+    }
+
+    private fun findScreenNodeByKey(node: SettingsScreenNode, key: String): SettingsScreenNode? {
+        if (node.key == key) return node
+        for (child in node.children) {
+            if (child is SettingsScreenNode) {
+                findScreenNodeByKey(child, key)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun captureScrollState(): SavedScrollState? =
+        runCatching {
+            val rootView = findFragmentRootView() ?: return@runCatching null
+            findScrollableLayoutManager(rootView)?.let { (listView, layoutManager, saveMethod, restoreMethod) ->
+                val state = saveMethod.invoke(layoutManager) as? Parcelable ?: return@let null
+                SavedScrollState(
+                    listView = listView,
+                    layoutManager = layoutManager,
+                    restoreMethod = restoreMethod,
+                    parcelable = state,
+                )
+            }
+        }.getOrNull()
+
+    private fun restoreScrollState(saved: SavedScrollState?) {
+        if (saved == null) return
+        saved.listView.post {
+            runCatching {
+                saved.restoreMethod.invoke(saved.layoutManager, saved.parcelable)
+            }
+        }
+    }
+
+    private fun findFragmentRootView(): View? {
+        val methods = fragment.javaClass.methodsInHierarchy()
+            .filter { !Modifier.isStatic(it.modifiers) && it.parameterCount == 0 && View::class.java.isAssignableFrom(it.returnType) }
+        for (method in methods) {
+            val view = runCatching {
+                method.isAccessible = true
+                method.invoke(fragment) as? View
+            }.getOrNull()
+            if (view != null) return view
+        }
+        return activity?.window?.decorView
+    }
+
+    private fun findScrollableLayoutManager(root: View): LayoutManagerBinding? {
+        if (root is ViewGroup) {
+            extractLayoutManagerBinding(root)?.let { return it }
+            for (i in 0 until root.childCount) {
+                findScrollableLayoutManager(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractLayoutManagerBinding(viewGroup: ViewGroup): LayoutManagerBinding? {
+        val getters = viewGroup.javaClass.methodsInHierarchy().filter { method ->
+            !Modifier.isStatic(method.modifiers) &&
+                method.parameterCount == 0 &&
+                !method.returnType.isPrimitive &&
+                method.returnType != Any::class.java &&
+                method.returnType != String::class.java &&
+                !View::class.java.isAssignableFrom(method.returnType) &&
+                !Context::class.java.isAssignableFrom(method.returnType)
+        }
+
+        for (getter in getters) {
+            val candidate = runCatching {
+                getter.isAccessible = true
+                getter.invoke(viewGroup)
+            }.getOrNull() ?: continue
+
+            val lmClass = candidate.javaClass
+            val lmMethods = lmClass.methodsInHierarchy().filter {
+                !Modifier.isStatic(it.modifiers) && Modifier.isPublic(it.modifiers)
+            }
+            val saveMethod = lmMethods.firstOrNull {
+                it.parameterCount == 0 && it.returnType == Parcelable::class.java
+            } ?: continue
+            val restoreMethod = lmMethods.firstOrNull {
+                it.returnType == Void.TYPE &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == Parcelable::class.java
+            } ?: continue
+
+            saveMethod.isAccessible = true
+            restoreMethod.isAccessible = true
+            return LayoutManagerBinding(viewGroup, candidate, saveMethod, restoreMethod)
+        }
+        return null
     }
 
     private fun dialogContext(): Context =
@@ -627,6 +769,20 @@ internal class NativeSettingsPage(
             logW(TAG, "Unable to unregister PolyglotYT native settings system back callback", e)
         }
     }
+
+    private data class LayoutManagerBinding(
+        val listView: View,
+        val layoutManager: Any,
+        val saveMethod: Method,
+        val restoreMethod: Method,
+    )
+
+    private data class SavedScrollState(
+        val listView: View,
+        val layoutManager: Any,
+        val restoreMethod: Method,
+        val parcelable: Parcelable,
+    )
 
     private data class ScreenState(
         val node: SettingsScreenNode,
