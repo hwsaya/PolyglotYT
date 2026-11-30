@@ -13,6 +13,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.util.logI
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,6 +37,7 @@ data class OpenAiPreset(
  */
 object ConfigTransfer {
     const val PRESET_SLOT_COUNT = 3
+    private const val TAG = "ConfigTransfer"
     private const val SCHEMA_VERSION = 1
 
     private val prettyGson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
@@ -88,13 +90,16 @@ object ConfigTransfer {
             temperature = cfg.openAiTemperature,
         )
         persistPresets(presets)
+        logI(TAG, "Saved OpenAI preset slot ${slot + 1}: name=$label, model=${cfg.openAiModel}")
     }
 
     fun applySlot(slot: Int): OpenAiPreset? {
         val preset = loadPresets().getOrNull(slot) ?: return null
         val cfg = module.config
         cfg.openAiEndpoint = preset.endpoint
-        cfg.openAiApiKey = preset.apiKey
+        if (preset.apiKey.isNotBlank()) {
+            cfg.openAiApiKey = preset.apiKey
+        }
         cfg.openAiModel = preset.model
         if (preset.thinking.isNotBlank()) {
             cfg.openAiThinking = preset.thinking
@@ -103,6 +108,7 @@ object ConfigTransfer {
         cfg.openAiThinkingOnParams = preset.thinkingOnParams
         cfg.openAiTemperature = preset.temperature
         TranslationScheduler.onConfigChanged()
+        logI(TAG, "Applied OpenAI preset slot ${slot + 1}: name=${preset.name}, model=${preset.model}")
         return preset
     }
 
@@ -111,6 +117,7 @@ object ConfigTransfer {
         val presets = loadPresets().toMutableList()
         presets[slot] = null
         persistPresets(presets)
+        logI(TAG, "Cleared OpenAI preset slot ${slot + 1}")
     }
 
     private fun persistPresets(presets: List<OpenAiPreset?>) {
@@ -134,7 +141,12 @@ object ConfigTransfer {
         module.config.openAiPresetsJson = array.toString()
     }
 
-    fun exportJsonString(): String {
+    /**
+     * Serializes configuration to JSON.
+     * When [includeSecrets] is false (default), API keys are omitted from both root fields and presets
+     * so the exported JSON can be shared safely.
+     */
+    fun exportJsonString(includeSecrets: Boolean = false): String {
         val cfg = module.config
         val root = JsonObject().apply {
             addProperty("schemaVersion", SCHEMA_VERSION)
@@ -146,10 +158,14 @@ object ConfigTransfer {
             addProperty("requestTimeoutMs", cfg.requestTimeoutMs)
             addProperty("maxRetries", cfg.maxRetries)
             addProperty("microsoftEndpoint", cfg.microsoftEndpoint)
-            addProperty("microsoftApiKey", cfg.microsoftApiKey)
+            if (includeSecrets) {
+                addProperty("microsoftApiKey", cfg.microsoftApiKey)
+            }
             addProperty("microsoftRegion", cfg.microsoftRegion)
             addProperty("openAiEndpoint", cfg.openAiEndpoint)
-            addProperty("openAiApiKey", cfg.openAiApiKey)
+            if (includeSecrets) {
+                addProperty("openAiApiKey", cfg.openAiApiKey)
+            }
             addProperty("openAiModel", cfg.openAiModel)
             addProperty("openAiTranslationMode", cfg.openAiTranslationMode)
             addProperty("probeLines", cfg.probeLines)
@@ -169,7 +185,7 @@ object ConfigTransfer {
             addProperty("openAiThinkingOffParams", cfg.openAiThinkingOffParams)
             addProperty("openAiThinkingOnParams", cfg.openAiThinkingOnParams)
             if (cfg.openAiPresetsJson.isNotBlank()) {
-                runCatching { JsonParser.parseString(cfg.openAiPresetsJson) }.getOrNull()?.let {
+                exportPresetsElement(cfg.openAiPresetsJson, includeSecrets)?.let {
                     add("openAiPresets", it)
                 }
             }
@@ -177,21 +193,39 @@ object ConfigTransfer {
         return prettyGson.toJson(root)
     }
 
+    private fun exportPresetsElement(raw: String, includeSecrets: Boolean): JsonArray? =
+        runCatching {
+            val source = JsonParser.parseString(raw).asJsonArray
+            if (includeSecrets) return@runCatching source
+            JsonArray().apply {
+                for (el in source) {
+                    if (!el.isJsonObject) continue
+                    val copy = el.asJsonObject.deepCopy()
+                    copy.remove("apiKey")
+                    add(copy)
+                }
+            }
+        }.getOrNull()
+
     /**
      * Copies JSON to clipboard AND saves a backup file to Download/.
      */
-    fun exportToClipboardAndDownloads(context: Context): Result<String> {
-        val json = exportJsonString()
+    fun exportToClipboardAndDownloads(
+        context: Context,
+        includeSecrets: Boolean = false,
+    ): Result<String> {
+        val json = exportJsonString(includeSecrets = includeSecrets)
         runCatching {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             clipboard?.setPrimaryClip(ClipData.newPlainText("PolyglotYT Config", json))
         }
 
-        val fileName = "PolyglotYT_config_${fileTimeFormat.get()?.format(Date()) ?: System.currentTimeMillis()}.json"
+        val suffix = if (includeSecrets) "_full" else ""
+        val fileName = "PolyglotYT_config_${fileTimeFormat.get()?.format(Date()) ?: System.currentTimeMillis()}$suffix.json"
         val bytes = json.toByteArray(Charsets.UTF_8)
 
         return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val savedPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -222,6 +256,8 @@ object ConfigTransfer {
                 target.writeBytes(bytes)
                 target.absolutePath
             }
+            logI(TAG, "Exported config (includeSecrets=$includeSecrets) to $savedPath")
+            savedPath
         }
     }
 
@@ -267,15 +303,41 @@ object ConfigTransfer {
             root.optStringOrNull("openAiThinking")?.let { cfg.openAiThinking = it; applied++ }
             root.optStringOrNull("openAiThinkingOffParams")?.let { cfg.openAiThinkingOffParams = it; applied++ }
             root.optStringOrNull("openAiThinkingOnParams")?.let { cfg.openAiThinkingOnParams = it; applied++ }
-            root.get("openAiPresets")?.takeIf { it.isJsonArray }?.let {
-                cfg.openAiPresetsJson = it.toString()
+            root.get("openAiPresets")?.takeIf { it.isJsonArray }?.asJsonArray?.let { incomingPresets ->
+                cfg.openAiPresetsJson = mergeImportedPresets(incomingPresets).toString()
                 applied++
             }
 
             require(applied > 0) { "No valid configuration fields found" }
             TranslationScheduler.onConfigChanged()
+            logI(TAG, "Imported $applied configuration field(s)")
             applied
         }
+
+    /**
+     * Preserves local preset API keys when importing a safe-exported JSON that omitted "apiKey"
+     * for the same slot and endpoint.
+     */
+    private fun mergeImportedPresets(incoming: JsonArray): JsonArray {
+        val existingBySlot = loadPresets()
+        return JsonArray().apply {
+            for (el in incoming) {
+                if (!el.isJsonObject) continue
+                val copy = el.asJsonObject.deepCopy()
+                val slot = copy.optInt("slot", -1)
+                val incomingKey = copy.optString("apiKey")
+                if (incomingKey.isBlank() && slot in 0 until PRESET_SLOT_COUNT) {
+                    val local = existingBySlot[slot]
+                    if (local != null && local.apiKey.isNotBlank() &&
+                        local.endpoint == copy.optString("endpoint")
+                    ) {
+                        copy.addProperty("apiKey", local.apiKey)
+                    }
+                }
+                add(copy)
+            }
+        }
+    }
 
     private fun JsonObject.optString(key: String): String = optStringOrNull(key).orEmpty()
 

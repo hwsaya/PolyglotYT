@@ -58,7 +58,7 @@ internal data class SwitchSettingsNode(
     val checked: () -> Boolean,
     val summary: () -> CharSequence,
     val onChanged: (Boolean) -> Unit,
-    val rebuildsScreen: Boolean = false,
+    val syncsScreenInPlace: Boolean = false,
 ) : SettingsNode
 
 internal data class SelectionSettingsNode(

@@ -15,10 +15,7 @@ import icu.nullptr.polyglot.util.HookStatus
  * Custom settings nodes & 4-subscreen hierarchy kept in a separate file from SettingsTree.kt.
  */
 internal object CustomSettingsNodes {
-    private const val PROMPT_INPUT_TYPE =
-        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-
-    private const val JSON_INPUT_TYPE =
+    private const val MULTILINE_INPUT_TYPE =
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
 
     private const val DECIMAL_INPUT_TYPE =
@@ -368,7 +365,7 @@ internal object CustomSettingsNodes {
                     title = module.res.getString(R.string.openai_thinking_off_params),
                     icon = SettingsIcon.Endpoint,
                     visible = { isOpenAi() && module.config.openAiThinking == ConfigManager.THINKING_OFF },
-                    inputType = JSON_INPUT_TYPE,
+                    inputType = MULTILINE_INPUT_TYPE,
                     value = { module.config.openAiThinkingOffParams },
                     summary = { PromptSettings.paramsSummary(module.config.openAiThinkingOffParams) },
                     onSubmitted = {
@@ -382,7 +379,7 @@ internal object CustomSettingsNodes {
                     title = module.res.getString(R.string.openai_thinking_on_params),
                     icon = SettingsIcon.Endpoint,
                     visible = { isOpenAi() && module.config.openAiThinking == ConfigManager.THINKING_ON },
-                    inputType = JSON_INPUT_TYPE,
+                    inputType = MULTILINE_INPUT_TYPE,
                     value = { module.config.openAiThinkingOnParams },
                     summary = { PromptSettings.paramsSummary(module.config.openAiThinkingOnParams) },
                     onSubmitted = {
@@ -402,14 +399,14 @@ internal object CustomSettingsNodes {
                         module.config.glossaryEnabled = it
                         TranslationScheduler.onConfigChanged()
                     },
-                    rebuildsScreen = true,
+                    syncsScreenInPlace = true,
                 ),
                 TextSettingsNode(
                     key = "$ENTRY_KEY.glossary_entries",
                     title = module.res.getString(R.string.glossary_entries_title),
                     icon = SettingsIcon.Prompt,
                     visible = { isOpenAi() && module.config.glossaryEnabled },
-                    inputType = PROMPT_INPUT_TYPE,
+                    inputType = MULTILINE_INPUT_TYPE,
                     value = { module.config.glossaryText },
                     summary = { PromptSettings.glossaryEntriesSummary() },
                     onSubmitted = {
@@ -423,7 +420,7 @@ internal object CustomSettingsNodes {
                     title = module.res.getString(R.string.openai_system_prompt),
                     icon = SettingsIcon.Prompt,
                     visible = ::isOpenAi,
-                    inputType = PROMPT_INPUT_TYPE,
+                    inputType = MULTILINE_INPUT_TYPE,
                     value = { module.config.openAiSystemPrompt },
                     summary = { PromptSettings.promptSummary(module.config.openAiSystemPrompt) },
                     onSubmitted = {
@@ -437,7 +434,7 @@ internal object CustomSettingsNodes {
                     title = module.res.getString(R.string.openai_user_prompt),
                     icon = SettingsIcon.Prompt,
                     visible = ::isSingleLineMode,
-                    inputType = PROMPT_INPUT_TYPE,
+                    inputType = MULTILINE_INPUT_TYPE,
                     value = { module.config.openAiUserPrompt },
                     summary = { PromptSettings.promptSummary(module.config.openAiUserPrompt) },
                     onSubmitted = {
@@ -451,7 +448,7 @@ internal object CustomSettingsNodes {
                     title = module.res.getString(R.string.openai_batch_prompt),
                     icon = SettingsIcon.Prompt,
                     visible = ::isBatchContextMode,
-                    inputType = PROMPT_INPUT_TYPE,
+                    inputType = MULTILINE_INPUT_TYPE,
                     value = { module.config.openAiBatchPrompt },
                     summary = { PromptSettings.promptSummary(module.config.openAiBatchPrompt) },
                     onSubmitted = {
@@ -478,7 +475,7 @@ internal object CustomSettingsNodes {
                     checked = { module.config.localCacheEnabled },
                     summary = { SettingsOptions.enabledSummary(module.config.localCacheEnabled) },
                     onChanged = { module.config.localCacheEnabled = it },
-                    rebuildsScreen = true,
+                    syncsScreenInPlace = true,
                 ),
                 ActionSettingsNode(
                     key = "$ENTRY_KEY.clear_local_cache",
@@ -539,7 +536,7 @@ internal object CustomSettingsNodes {
                     checked = { module.config.debugLogEnabled },
                     summary = { SettingsOptions.enabledSummary(module.config.debugLogEnabled) },
                     onChanged = { module.config.debugLogEnabled = it },
-                    rebuildsScreen = true,
+                    syncsScreenInPlace = true,
                 ),
                 ActionSettingsNode(
                     key = "$ENTRY_KEY.export_debug_log",

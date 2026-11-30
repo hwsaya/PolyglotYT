@@ -84,7 +84,10 @@
     <string name="daily_budget_reached_summary">Limit reached (%1$s) · API paused today</string>
     <string name="export_config_title">Export configuration</string>
     <string name="export_config_summary">Copy JSON to clipboard and save to Download/</string>
-    <string name="export_config_success">Copied to clipboard and saved to %1$s</string>
+    <string name="export_config_safe_option">Safe export (without API keys, safe to share)</string>
+    <string name="export_config_full_option">Full backup (includes API keys, do not share)</string>
+    <string name="export_config_success_safe">Copied and saved to %1$s (API keys stripped)</string>
+    <string name="export_config_success_full">Copied and saved to %1$s (contains API keys — do not share)</string>
     <string name="export_config_failed">Export failed (JSON copied): %1$s</string>
     <string name="import_config_title">Import configuration</string>
     <string name="import_config_summary">Paste exported JSON to restore settings</string>

@@ -13,6 +13,8 @@ import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
+import icu.nullptr.polyglot.translate.readResponseBodyOrThrow
+import icu.nullptr.polyglot.translate.useTracked
 import icu.nullptr.polyglot.util.DegradeNotifier
 import java.net.HttpURLConnection
 import java.net.URL
@@ -66,21 +68,17 @@ object OpenAICompatibleTranslator : Translator {
         val connection = URL(module.config.openAiEndpoint.ifBlank { DEFAULT_ENDPOINT })
             .openConnection() as HttpURLConnection
 
-        TranslationManager.registerActiveConnection(request.generation, connection)
-        return try {
-            connection.requestMethod = "POST"
-            connection.doOutput = true
-            connection.connectTimeout = CONNECT_TIMEOUT_MS.coerceAtMost(readTimeoutMs)
-            connection.readTimeout = readTimeoutMs
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("Authorization", "Bearer $apiKey")
+        return connection.useTracked(request.generation) { conn ->
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = CONNECT_TIMEOUT_MS.coerceAtMost(readTimeoutMs)
+            conn.readTimeout = readTimeoutMs
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Authorization", "Bearer $apiKey")
 
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            connection.readBodyOrThrow()
-        } finally {
-            TranslationManager.unregisterActiveConnection(connection)
-            runCatching { connection.disconnect() }
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            conn.readResponseBodyOrThrow("OpenAI-compatible translate")
         }
     }
 
@@ -228,14 +226,5 @@ object OpenAICompatibleTranslator : Translator {
             .asJsonObject["content"]
             .asString
         return content.replace(THINK_BLOCK, "").trim()
-    }
-
-    private fun HttpURLConnection.readBodyOrThrow(): String {
-        if (responseCode in 200..299) {
-            return inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }
-
-        val errorBody = errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        throw IllegalStateException("OpenAI-compatible translate failed: HTTP $responseCode $responseMessage $errorBody")
     }
 }

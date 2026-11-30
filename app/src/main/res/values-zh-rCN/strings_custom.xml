@@ -84,7 +84,10 @@
     <string name="daily_budget_reached_summary">已达上限（%1$s）· 今日已暂停新请求</string>
     <string name="export_config_title">导出配置</string>
     <string name="export_config_summary">复制 JSON 到剪贴板并备份至 Download/</string>
-    <string name="export_config_success">已复制到剪贴板并保存至 %1$s</string>
+    <string name="export_config_safe_option">安全导出（不含 API Key，可安全分享）</string>
+    <string name="export_config_full_option">完整备份（含明文 API Key，请勿外传）</string>
+    <string name="export_config_success_safe">已复制并保存至 %1$s（已自动剔除 API Key）</string>
+    <string name="export_config_success_full">已复制并保存至 %1$s（含明文 API Key，请勿外传）</string>
     <string name="export_config_failed">文件保存失败（已复制到剪贴板）：%1$s</string>
     <string name="import_config_title">导入配置</string>
     <string name="import_config_summary">粘贴导出的 JSON 一键还原设置</string>

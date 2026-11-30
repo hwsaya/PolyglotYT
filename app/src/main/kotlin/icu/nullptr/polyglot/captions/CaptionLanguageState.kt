@@ -24,9 +24,6 @@ object CaptionLanguageState {
     fun currentSourceLanguage(): String =
         sourceLanguage.ifBlank { AUTO_LANGUAGE }
 
-    fun updateFromCaptionTrack(track: Any?, source: String): Boolean =
-        inspectCaptionTrack(track, source).languageChanged
-
     fun inspectCaptionTrack(track: Any?, source: String): TrackUpdate {
         val info = CaptionTrackInfo.from(track) ?: return TrackUpdate(languageChanged = false, captionsDisabled = false)
         if (info.isDisableOption) {

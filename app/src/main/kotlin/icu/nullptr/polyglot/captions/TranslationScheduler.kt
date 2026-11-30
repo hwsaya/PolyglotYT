@@ -26,12 +26,17 @@ object TranslationScheduler {
     private const val CONTEXT_LINES_AFTER = 1
     private const val BASE_COOLDOWN_MS = 8_000L
     private const val MAX_COOLDOWN_MS = 30_000L
+    private const val LOCAL_FALLBACK_WINDOW_RADIUS = 40
 
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var sessionGeneration = 0L
+
+    @Volatile
     private var sessionRef: CaptionSession? = null
+
+    @Volatile
     private var refreshCallback: ((original: String, source: String) -> Unit)? = null
 
     private var timelineCues: List<CaptionCue> = emptyList()
@@ -591,9 +596,42 @@ object TranslationScheduler {
         cueIndexByText[normalizedText]?.let { indices ->
             return closestCueIndexLocked(indices, nearMs)
         }
+        if (timelineCues.isEmpty()) return -1
+
+        // Fast path: check a local window around the current playback position first.
+        val anchorIdx = estimateCueIndexByTimeLocked(nearMs)
+        val localStart = maxOf(0, anchorIdx - LOCAL_FALLBACK_WINDOW_RADIUS)
+        val localEnd = minOf(timelineCues.lastIndex, anchorIdx + LOCAL_FALLBACK_WINDOW_RADIUS)
+        val localMatch = findSubstringMatchInRangeLocked(normalizedText, nearMs, localStart, localEnd)
+        if (localMatch >= 0) return localMatch
+
+        // Fallback: full timeline scan (e.g. after user seeks far away).
+        return findSubstringMatchInRangeLocked(normalizedText, nearMs, 0, timelineCues.lastIndex)
+    }
+
+    private fun estimateCueIndexByTimeLocked(nearMs: Long): Int {
+        var low = 0
+        var high = timelineCues.lastIndex
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (timelineCues[mid].startMs < nearMs) {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    private fun findSubstringMatchInRangeLocked(
+        normalizedText: String,
+        nearMs: Long,
+        startIdx: Int,
+        endIdx: Int,
+    ): Int {
         var bestIdx = -1
         var bestDist = Long.MAX_VALUE
-        for (i in timelineCues.indices) {
+        for (i in startIdx..endIdx) {
             val cue = timelineCues[i]
             val cueText = cue.normalizedText()
             if (!cueText.contains(normalizedText)) continue

@@ -7,6 +7,8 @@ import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
+import icu.nullptr.polyglot.translate.readResponseBodyOrThrow
+import icu.nullptr.polyglot.translate.useTracked
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -45,19 +47,19 @@ object MicrosoftTranslator : Translator {
             append("&isEnterpriseClient=false")
         }
         val connection = URL("$EDGE_ENDPOINT?$query").openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        connection.connectTimeout = request.timeoutMs
-        connection.readTimeout = request.timeoutMs
-        connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("Content-Type", "application/json")
+        val translations = connection.useTracked(request.generation) { conn ->
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = request.timeoutMs
+            conn.readTimeout = request.timeoutMs
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Content-Type", "application/json")
 
-        connection.outputStream.use { stream ->
-            stream.write(buildEdgeRequestBody(nonBlankTexts).toByteArray(Charsets.UTF_8))
-        }
+            conn.outputStream.use { stream ->
+                stream.write(buildEdgeRequestBody(nonBlankTexts).toByteArray(Charsets.UTF_8))
+            }
 
-        val translations = connection.use {
-            parseTranslations(it.readBodyOrThrow("Microsoft Edge translate"))
+            parseTranslations(conn.readResponseBodyOrThrow("Microsoft Edge translate"))
         }
         return mergeTranslations(request.texts, translations, "Microsoft Edge translate")
     }
@@ -81,23 +83,23 @@ object MicrosoftTranslator : Translator {
         val endpoint = azureTranslateEndpoint(module.config.microsoftEndpoint)
         val separator = if ('?' in endpoint) '&' else '?'
         val connection = URL("$endpoint$separator$query").openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        connection.connectTimeout = request.timeoutMs
-        connection.readTimeout = request.timeoutMs
-        connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-        connection.setRequestProperty("Ocp-Apim-Subscription-Key", module.config.microsoftApiKey)
-        module.config.microsoftRegion.takeIf { it.isNotBlank() }?.let { region ->
-            connection.setRequestProperty("Ocp-Apim-Subscription-Region", region)
-        }
+        val translations = connection.useTracked(request.generation) { conn ->
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = request.timeoutMs
+            conn.readTimeout = request.timeoutMs
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.setRequestProperty("Ocp-Apim-Subscription-Key", module.config.microsoftApiKey)
+            module.config.microsoftRegion.takeIf { it.isNotBlank() }?.let { region ->
+                conn.setRequestProperty("Ocp-Apim-Subscription-Region", region)
+            }
 
-        connection.outputStream.use { stream ->
-            stream.write(buildAzureRequestBody(nonBlankTexts).toByteArray(Charsets.UTF_8))
-        }
+            conn.outputStream.use { stream ->
+                stream.write(buildAzureRequestBody(nonBlankTexts).toByteArray(Charsets.UTF_8))
+            }
 
-        val translations = connection.use {
-            parseTranslations(it.readBodyOrThrow("Microsoft Azure translate"))
+            parseTranslations(conn.readResponseBodyOrThrow("Microsoft Azure translate"))
         }
         return mergeTranslations(request.texts, translations, "Microsoft Azure translate")
     }
@@ -143,22 +145,6 @@ object MicrosoftTranslator : Translator {
             },
         )
     }
-
-    private fun HttpURLConnection.readBodyOrThrow(label: String): String {
-        if (responseCode in 200..299) {
-            return inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }
-
-        val errorBody = errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        throw IllegalStateException("$label failed: HTTP $responseCode $responseMessage $errorBody")
-    }
-
-    private inline fun <T> HttpURLConnection.use(block: (HttpURLConnection) -> T): T =
-        try {
-            block(this)
-        } finally {
-            disconnect()
-        }
 
     private fun microsoftLanguage(language: String): String =
         when (language.lowercase(Locale.ROOT)) {

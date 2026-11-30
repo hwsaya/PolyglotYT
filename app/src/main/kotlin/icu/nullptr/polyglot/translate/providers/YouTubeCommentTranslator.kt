@@ -5,9 +5,11 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
+import icu.nullptr.polyglot.translate.useTracked
 import icu.nullptr.polyglot.util.logD
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -25,6 +27,9 @@ object YouTubeCommentTranslator : Translator {
     override fun translate(request: TranslationRequest): TranslationResult =
         TranslationResult(
             texts = request.texts.map { text ->
+                if (!TranslationManager.isGenerationActive(request.generation)) {
+                    throw IllegalStateException("Translation cancelled")
+                }
                 if (text.isBlank()) text else translateOneWithFallback(text, request)
             },
         )
@@ -84,26 +89,26 @@ object YouTubeCommentTranslator : Translator {
     private fun translateOne(text: String, request: TranslationRequest): String {
         val clientVersion = module.hostVersionName
         val connection = URL(ENDPOINT).openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.doOutput = true
-        connection.connectTimeout = request.timeoutMs
-        connection.readTimeout = request.timeoutMs
-        connection.setRequestProperty("Accept", "application/json")
-        connection.setRequestProperty("Content-Type", "application/json")
-        connection.setRequestProperty("X-YouTube-Client-Name", ANDROID_CLIENT_ID)
-        connection.setRequestProperty("X-YouTube-Client-Version", clientVersion)
-        connection.setRequestProperty(
-            "User-Agent",
-            "com.google.android.youtube/$clientVersion " +
-                "(Linux; U; Android ${Build.VERSION.RELEASE}) gzip",
-        )
+        return connection.useTracked(request.generation) { conn ->
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = request.timeoutMs
+            conn.readTimeout = request.timeoutMs
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("X-YouTube-Client-Name", ANDROID_CLIENT_ID)
+            conn.setRequestProperty("X-YouTube-Client-Version", clientVersion)
+            conn.setRequestProperty(
+                "User-Agent",
+                "com.google.android.youtube/$clientVersion " +
+                    "(Linux; U; Android ${Build.VERSION.RELEASE}) gzip",
+            )
 
-        connection.outputStream.use { stream ->
-            stream.write(buildRequestBody(text, request.targetLanguage).toByteArray(Charsets.UTF_8))
-        }
+            conn.outputStream.use { stream ->
+                stream.write(buildRequestBody(text, request.targetLanguage).toByteArray(Charsets.UTF_8))
+            }
 
-        return connection.use {
-            val body = it.readBodyOrThrow()
+            val body = conn.readBodyOrThrow()
             parseTranslation(body)
         }
     }
@@ -215,13 +220,6 @@ object YouTubeCommentTranslator : Translator {
             .replace(Regex("[‘’]"), "'")
             .replace(Regex("[“”]"), "\"")
             .replace(Regex("[–—]"), "-")
-
-    private inline fun <T> HttpURLConnection.use(block: (HttpURLConnection) -> T): T =
-        try {
-            block(this)
-        } finally {
-            disconnect()
-        }
 
     private inline fun protobuf(block: ProtoWriter.() -> Unit): ByteArray =
         ProtoWriter().apply(block).toByteArray()
