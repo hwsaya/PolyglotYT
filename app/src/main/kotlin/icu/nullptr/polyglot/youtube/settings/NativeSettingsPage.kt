@@ -51,11 +51,13 @@ internal class NativeSettingsPage(
     private var currentScreen: ScreenState? = null
     private var systemBackCallback: OnBackInvokedCallback? = null
     private var pendingHostReloadRunnable: Runnable? = null
+    private var pendingVerifyRunnable: Runnable? = null
     private var pendingAnchor: ScrollAnchor? = null
 
     fun open() {
         toolbarTitle.capture()
         backStackKeys.clear()
+        cancelPendingReloadCallbacks()
         pendingAnchor = null
 
         val screen = renderScreen(PolyglotSettingsTree.root()) ?: return
@@ -65,9 +67,13 @@ internal class NativeSettingsPage(
 
     /**
      * Called when YouTube asynchronously reloads its root settings.
-     * - If the Fragment instance is unchanged, reuses our existing PreferenceScreen in-place.
-     * - If YouTube created a brand-new Fragment instance, captures the first visible item's anchor
-     *   (node key + top offset), rebinds to the new Fragment, and restores via scrollToPositionWithOffset.
+     * - Checks which PreferenceScreen the Fragment is actually showing right now.
+     * - If it is ALREADY showing our screen on the same Fragment, skips showPreferenceScreen
+     *   (avoiding AOSP PreferenceManager.setPreferences returning false on identical object)
+     *   and syncs in-place.
+     * - Otherwise builds a brand-new PreferenceScreen so setPreferences is guaranteed to rebind,
+     *   reads back the active screen to verify, and schedules a 100ms post-check to catch
+     *   host async races where YouTube calls setPreferenceScreen(root) right after us.
      */
     fun onHostRootReloaded(newFragment: Any, newRootScreen: Any) {
         val activeKey = currentScreen?.node?.key
@@ -80,38 +86,118 @@ internal class NativeSettingsPage(
         rootScreen = newRootScreen
         if (activeKey == null) return
 
-        pendingHostReloadRunnable?.let { mainHandler.removeCallbacks(it) }
+        cancelPendingReloadCallbacks()
         val runnable = Runnable {
             pendingHostReloadRunnable = null
-            val active = currentScreen ?: return@Runnable
-            if (sameFragment) {
-                if (adapter.showPreferenceScreen(fragment, active.screen)) {
-                    toolbarTitle.show(active.node.title)
-                    syncCurrentScreenInPlace()
-                    val anchor = pendingAnchor
-                    pendingAnchor = null
-                    restoreScrollAnchorAfterLayout(anchor)
-                }
-                return@Runnable
-            }
-
-            val freshRoot = PolyglotSettingsTree.root()
-            val targetNode = findScreenNodeByKey(freshRoot, activeKey) ?: freshRoot
-            val rebuilt = renderScreen(targetNode) ?: return@Runnable
-            currentScreen = rebuilt
-            if (adapter.showPreferenceScreen(fragment, rebuilt.screen)) {
-                toolbarTitle.show(rebuilt.node.title)
-                refreshSummaries()
-                val anchor = pendingAnchor
-                pendingAnchor = null
-                restoreScrollAnchorAfterLayout(anchor)
-            }
+            restoreActiveAfterHostReload(
+                activeKey = activeKey,
+                sameFragment = sameFragment,
+                allowRetry = true,
+            )
         }
         pendingHostReloadRunnable = runnable
         mainHandler.post(runnable)
     }
 
+    private fun restoreActiveAfterHostReload(
+        activeKey: String,
+        sameFragment: Boolean,
+        allowRetry: Boolean,
+    ) {
+        val active = currentScreen ?: return
+        val screenBefore = adapter.preferenceScreenOrNull(fragment)
+        val alreadyShowingOurs = sameFragment && screenBefore === active.screen
+
+        if (alreadyShowingOurs) {
+            logD(
+                TAG,
+                "onHostRootReloaded: sameFragment=$sameFragment, screenBefore=${screenTag(screenBefore)} " +
+                    "-> already showing our screen, syncCurrentScreenInPlace (no showPreferenceScreen)",
+            )
+            toolbarTitle.show(active.node.title)
+            syncCurrentScreenInPlace()
+            schedulePostAttachVerify(activeKey, allowRetry)
+            return
+        }
+
+        // Host replaced the screen (or created a new Fragment): build a fresh PreferenceScreen so
+        // PreferenceManager.setPreferences always sees a new instance and returns true.
+        val freshRoot = PolyglotSettingsTree.root()
+        val targetNode = findScreenNodeByKey(freshRoot, activeKey) ?: freshRoot
+        val rebuilt = renderScreen(targetNode) ?: return
+        val shown = adapter.showPreferenceScreen(fragment, rebuilt.screen)
+        val screenAfter = adapter.preferenceScreenOrNull(fragment)
+        val verified = (screenAfter === rebuilt.screen)
+
+        logD(
+            TAG,
+            "onHostRootReloaded: sameFragment=$sameFragment, screenBefore=${screenTag(screenBefore)}, " +
+                "target=${screenTag(rebuilt.screen)}, showReturned=$shown, " +
+                "screenAfter=${screenTag(screenAfter)}, verified=$verified, allowRetry=$allowRetry",
+        )
+
+        currentScreen = rebuilt
+        toolbarTitle.show(rebuilt.node.title)
+        refreshSummaries()
+
+        if (verified) {
+            val anchor = pendingAnchor
+            pendingAnchor = null
+            restoreScrollAnchorAfterLayout(anchor)
+        }
+
+        schedulePostAttachVerify(activeKey, allowRetry)
+    }
+
+    private fun schedulePostAttachVerify(activeKey: String, allowRetry: Boolean) {
+        pendingVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (!allowRetry) {
+            pendingVerifyRunnable = null
+            return
+        }
+        val verify = Runnable {
+            pendingVerifyRunnable = null
+            val active = currentScreen ?: return@Runnable
+            val liveScreen = adapter.preferenceScreenOrNull(fragment)
+            if (liveScreen === active.screen) {
+                logD(TAG, "onHostRootReloaded 100ms verify OK: screen=${screenTag(liveScreen)}")
+                return@Runnable
+            }
+            logW(
+                TAG,
+                "onHostRootReloaded 100ms verify MISMATCH: live=${screenTag(liveScreen)}, " +
+                    "expected=${screenTag(active.screen)} -> retrying fresh re-attach",
+            )
+            restoreActiveAfterHostReload(
+                activeKey = activeKey,
+                sameFragment = false,
+                allowRetry = false,
+            )
+        }
+        pendingVerifyRunnable = verify
+        mainHandler.postDelayed(verify, VERIFY_DELAY_MS)
+    }
+
+    private fun cancelPendingReloadCallbacks() {
+        pendingHostReloadRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingHostReloadRunnable = null
+        pendingVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingVerifyRunnable = null
+    }
+
+    private fun screenTag(screen: Any?): String {
+        if (screen == null) return "null"
+        val id = Integer.toHexString(System.identityHashCode(screen))
+        val role = when {
+            screen === rootScreen -> "hostRoot"
+            screen === currentScreen?.screen -> "polyglot(${currentScreen?.node?.key})"
+            else -> screen.javaClass.simpleName
+        }
+        return "$role@$id"
+    }
+
     fun navigateBack(): Boolean {
+        cancelPendingReloadCallbacks()
         val previousKey = if (backStackKeys.isEmpty()) null else backStackKeys.removeLast()
         if (previousKey == null) {
             return returnToRoot()
@@ -143,8 +229,7 @@ internal class NativeSettingsPage(
     }
 
     private fun clearActiveState() {
-        pendingHostReloadRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingHostReloadRunnable = null
+        cancelPendingReloadCallbacks()
         pendingAnchor = null
         backStackKeys.clear()
         currentScreen = null
@@ -253,7 +338,6 @@ internal class NativeSettingsPage(
             }
         }
 
-        // Remove any stale rows no longer present in freshNode.
         for (row in active.rows) {
             if (row.node.key !in freshVisibleKeys && freshNode.children.none { it.key == row.node.key }) {
                 if (adapter.removePreference(active.screen, row.preference, classes.preference)) {
@@ -895,10 +979,6 @@ internal class NativeSettingsPage(
         return null
     }
 
-    /**
-     * Finds LinearLayoutManager.scrollToPositionWithOffset(int, int) purely by signature
-     * (public void(int, int) on a ViewGroup's LayoutManager object) so it survives R8 obfuscation.
-     */
     private fun extractScrollToPositionWithOffset(viewGroup: ViewGroup): ScrollMethodBinding? {
         val getters = viewGroup.javaClass.methodsInHierarchy().filter { method ->
             !Modifier.isStatic(method.modifiers) &&
@@ -996,6 +1076,7 @@ internal class NativeSettingsPage(
     private companion object {
         const val TAG = "NativeSettingsPage"
         const val ORDER_STEP = 10
+        const val VERIFY_DELAY_MS = 100L
         const val CONNECTIVITY_TEST_THREAD_NAME = "PolyglotYT-ConnectivityTest"
         const val EXPORT_LOG_THREAD_NAME = "PolyglotYT-ExportLog"
         const val EXPORT_CONFIG_THREAD_NAME = "PolyglotYT-ExportConfig"
