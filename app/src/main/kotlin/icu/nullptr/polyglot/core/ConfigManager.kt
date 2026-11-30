@@ -51,6 +51,8 @@ class ConfigManager(context: Context, directory: File) {
 
     var localCacheEnabled: Boolean by Pref("local_cache_enabled", true)
 
+    var debugLogEnabled: Boolean by Pref("debug_log_enabled", false)
+
     var openAiSystemPrompt: String by Pref("openai_system_prompt", PromptDefaults.SYSTEM)
 
     var openAiUserPrompt: String by Pref("openai_user_prompt", PromptDefaults.USER)

@@ -6,6 +6,7 @@ import com.google.gson.JsonParser
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.PromptDefaults
+import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.translate.TranslationRequest
 import icu.nullptr.polyglot.translate.TranslationResult
@@ -42,7 +43,7 @@ object OpenAICompatibleTranslator : Translator {
     private fun translateOne(text: String, request: TranslationRequest): String {
         val body = buildRequestBody(text, request)
         val response = executePost(body, request)
-        return parseTranslation(response)
+        return parseTranslation(response, lineCount = 1)
     }
 
     private fun executePost(body: String, request: TranslationRequest): String {
@@ -172,7 +173,7 @@ object OpenAICompatibleTranslator : Translator {
     }
 
     private fun parseBatchTranslation(body: String, expected: Int): List<String> {
-        val content = parseTranslation(body)
+        val content = parseTranslation(body, lineCount = expected)
         val start = content.indexOf('{')
         val end = content.lastIndexOf('}')
         require(start >= 0 && end > start) { "Batch translation response contains no JSON object" }
@@ -186,9 +187,10 @@ object OpenAICompatibleTranslator : Translator {
         return result
     }
 
-    private fun parseTranslation(body: String): String {
-        val content = JsonParser.parseString(body)
-            .asJsonObject["choices"]
+    private fun parseTranslation(body: String, lineCount: Int): String {
+        val root = JsonParser.parseString(body).asJsonObject
+        TokenUsageTracker.recordFromResponse(root, lineCount)
+        val content = root["choices"]
             .asJsonArray[0]
             .asJsonObject["message"]
             .asJsonObject["content"]

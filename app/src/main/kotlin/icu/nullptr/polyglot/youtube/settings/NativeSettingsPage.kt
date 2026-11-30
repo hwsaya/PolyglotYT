@@ -15,9 +15,12 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.translate.ConnectivityTestResult
 import icu.nullptr.polyglot.translate.ConnectivityTester
+import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationCache
+import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
 import java.util.ArrayDeque
@@ -258,6 +261,9 @@ internal class NativeSettingsPage(
         when (action) {
             SettingsAction.TestConnectivity -> testConnectivity()
             SettingsAction.ClearCache -> clearLocalCache()
+            SettingsAction.ShowTokenUsage -> showTokenUsageDialog()
+            SettingsAction.ExportLog -> exportDebugLog()
+            SettingsAction.ClearLog -> clearDebugLog()
         }
     }
 
@@ -266,6 +272,59 @@ internal class NativeSettingsPage(
         Toast.makeText(
             dialogContext(),
             module.res.getString(R.string.clear_local_cache_done, cleared),
+            Toast.LENGTH_SHORT,
+        ).show()
+        rebuildRootScreen()
+    }
+
+    private fun showTokenUsageDialog() {
+        AlertDialog.Builder(dialogContext())
+            .setTitle(module.res.getString(R.string.token_usage_title))
+            .setMessage(PromptSettings.tokenUsageDetailMessage())
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(module.res.getString(R.string.token_usage_reset)) { _, _ ->
+                TokenUsageTracker.reset()
+                Toast.makeText(
+                    dialogContext(),
+                    module.res.getString(R.string.token_usage_reset_done),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                refreshSummaries()
+            }
+            .show()
+    }
+
+    private fun exportDebugLog() {
+        val appContext = dialogContext().applicationContext
+        Thread(
+            {
+                val result = FileLogger.exportToDownloads(appContext)
+                mainHandler.post {
+                    result.onSuccess { path ->
+                        Toast.makeText(
+                            dialogContext(),
+                            module.res.getString(R.string.export_debug_log_success, path),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }.onFailure { error ->
+                        val reason = error.message ?: "Unknown error"
+                        Toast.makeText(
+                            dialogContext(),
+                            module.res.getString(R.string.export_debug_log_failed, reason),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            },
+            EXPORT_LOG_THREAD_NAME,
+        ).apply { isDaemon = true }.start()
+    }
+
+    private fun clearDebugLog() {
+        FileLogger.clear()
+        Toast.makeText(
+            dialogContext(),
+            module.res.getString(R.string.clear_debug_log_done),
             Toast.LENGTH_SHORT,
         ).show()
         rebuildRootScreen()
@@ -390,6 +449,7 @@ internal class NativeSettingsPage(
     private companion object {
         const val TAG = "NativeSettingsPage"
         const val CONNECTIVITY_TEST_THREAD_NAME = "PolyglotYT-ConnectivityTest"
+        const val EXPORT_LOG_THREAD_NAME = "PolyglotYT-ExportLog"
         const val MAX_CONNECTIVITY_RESULT_LENGTH = 1000
     }
 }

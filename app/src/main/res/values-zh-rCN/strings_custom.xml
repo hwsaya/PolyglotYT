@@ -33,4 +33,18 @@
     <string name="local_cache_empty">暂无缓存</string>
     <string name="local_cache_stats">已缓存 %1$d 条（%2$s）</string>
     <string name="clear_local_cache_done">已清空 %1$d 条翻译缓存</string>
+    <string name="token_usage_title">Token 用量统计</string>
+    <string name="token_usage_summary">今日 %1$s · 累计 %2$s</string>
+    <string name="token_usage_detail_message">今日（%1$s）\n• API 请求：%2$d 次\n• 输入 Token：%3$d（前缀缓存命中：%4$d）\n• 输出 Token：%5$d\n• 总计 Token：%6$d\n• 本地缓存省下：%7$d 句\n\n历史累计\n• API 请求：%8$d 次\n• 输入 Token：%9$d（前缀缓存命中：%10$d）\n• 输出 Token：%11$d\n• 总计 Token：%12$d\n• 本地缓存省下：%13$d 句</string>
+    <string name="token_usage_reset">重置统计</string>
+    <string name="token_usage_reset_done">Token 用量统计已重置</string>
+    <string name="debug_log_enabled">记录调试日志</string>
+    <string name="export_debug_log">导出调试日志</string>
+    <string name="clear_debug_log">清空调试日志</string>
+    <string name="clear_debug_log_summary">删除本地日志文件</string>
+    <string name="debug_log_empty">暂无日志记录</string>
+    <string name="debug_log_size">当前日志：%1$s（导出至 Download/）</string>
+    <string name="export_debug_log_success">已导出至 %1$s</string>
+    <string name="export_debug_log_failed">导出失败：%1$s</string>
+    <string name="clear_debug_log_done">调试日志已清空</string>
 </resources>

@@ -4,7 +4,9 @@ import com.google.gson.JsonParser
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationCache
+import icu.nullptr.polyglot.util.FileLogger
 import java.util.Locale
 
 /** Built-in compact prompts and formatting helpers for OpenAI-compatible translation. */
@@ -43,6 +45,45 @@ object PromptSettings {
         }
         val sizeText = formatBytes(stats.sizeBytes)
         return module.res.getString(R.string.local_cache_stats, stats.entryCount, sizeText)
+    }
+
+    fun tokenUsageSummary(): String {
+        val snap = TokenUsageTracker.snapshot()
+        return module.res.getString(
+            R.string.token_usage_summary,
+            TokenUsageTracker.formatCompact(snap.today.totalTokens),
+            TokenUsageTracker.formatCompact(snap.total.totalTokens),
+        )
+    }
+
+    fun tokenUsageDetailMessage(): String {
+        val snap = TokenUsageTracker.snapshot()
+        val t = snap.today
+        val a = snap.total
+        return module.res.getString(
+            R.string.token_usage_detail_message,
+            snap.todayDate,
+            t.requests,
+            t.promptTokens,
+            t.cachedPromptTokens,
+            t.completionTokens,
+            t.totalTokens,
+            t.cacheHitLines,
+            a.requests,
+            a.promptTokens,
+            a.cachedPromptTokens,
+            a.completionTokens,
+            a.totalTokens,
+            a.cacheHitLines,
+        )
+    }
+
+    fun debugLogStatsSummary(): String {
+        val stats = FileLogger.stats()
+        if (!stats.exists) {
+            return module.res.getString(R.string.debug_log_empty)
+        }
+        return module.res.getString(R.string.debug_log_size, formatBytes(stats.sizeBytes))
     }
 
     fun translationModeOptions(): List<SettingsOption> =

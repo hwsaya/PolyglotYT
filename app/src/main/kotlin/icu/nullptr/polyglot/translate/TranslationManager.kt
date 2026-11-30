@@ -5,6 +5,7 @@ import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.providers.MicrosoftTranslator
 import icu.nullptr.polyglot.translate.providers.OpenAICompatibleTranslator
 import icu.nullptr.polyglot.translate.providers.YouTubeCommentTranslator
+import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
 import java.net.HttpURLConnection
 import java.util.Locale
@@ -35,12 +36,17 @@ object TranslationManager {
         currentGeneration.set(newGeneration)
         inFlight.clear()
         val iterator = activeConnections.entries.iterator()
+        var aborted = 0
         while (iterator.hasNext()) {
             val (connection, gen) = iterator.next()
             if (gen != TranslationRequest.UNTRACKED_GENERATION && gen < newGeneration) {
                 iterator.remove()
+                aborted++
                 runCatching { connection.disconnect() }
             }
+        }
+        if (aborted > 0) {
+            logD(TAG, "Aborted $aborted active HTTP connection(s) for gen<$newGeneration")
         }
     }
 
@@ -94,6 +100,10 @@ object TranslationManager {
 
                     // 1. Check local SQLite cache first (zero token cost for cache hits).
                     val cached = TranslationCache.getBatch(normalizedSource, targetLanguage, claimed)
+                    if (cached.isNotEmpty()) {
+                        TokenUsageTracker.recordCacheHits(cached.size)
+                        logD(TAG, "Cache hit: ${cached.size}/${claimed.size} lines ($context)")
+                    }
                     for ((original, translated) in cached) {
                         if (!isGenerationActive(generation)) return@execute
                         onTranslated(original, translated)
@@ -209,6 +219,10 @@ object TranslationManager {
                     }
 
                     val cached = TranslationCache.getBatch(normalizedSource, targetLanguage, claimed)
+                    if (cached.isNotEmpty()) {
+                        TokenUsageTracker.recordCacheHits(cached.size)
+                        logD(TAG, "Cache hit: ${cached.size}/${claimed.size} lines ($context)")
+                    }
                     for ((original, translated) in cached) {
                         if (!isGenerationActive(generation)) return@execute
                         onTranslated(original, translated)

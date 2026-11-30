@@ -147,6 +147,7 @@ internal object PolyglotSettingsTree {
                     ),
                 )
                 addAll(CustomSettingsNodes.cacheNodes())
+                addAll(CustomSettingsNodes.diagnosticsNodes())
             },
         )
 }
@@ -212,6 +213,9 @@ internal data class ActionSettingsNode(
 internal enum class SettingsAction {
     TestConnectivity,
     ClearCache,
+    ShowTokenUsage,
+    ExportLog,
+    ClearLog,
 }
 
 internal fun SettingsNode.summary(): CharSequence? =
@@ -242,4 +246,8 @@ internal enum class SettingsIcon(val drawableRes: Int) {
     Prompt(R.drawable.outline_chat_24),
     Cache(R.drawable.outline_database_24),
     ClearCache(R.drawable.outline_delete_sweep_24),
+    TokenUsage(R.drawable.outline_bar_chart_24),
+    DebugLog(R.drawable.outline_bug_report_24),
+    ExportLog(R.drawable.outline_download_24),
+    ClearLog(R.drawable.outline_delete_24),
 }

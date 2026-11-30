@@ -7,6 +7,7 @@ import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.settings.SettingsOptions
 import icu.nullptr.polyglot.translate.TranslationCache
+import icu.nullptr.polyglot.util.FileLogger
 
 /**
  * Custom settings nodes kept in a separate file from SettingsTree.kt to minimize merge conflicts.
@@ -202,6 +203,42 @@ internal object CustomSettingsNodes {
                 visible = { module.config.localCacheEnabled || TranslationCache.stats().entryCount > 0L },
                 summary = { PromptSettings.cacheStatsSummary() },
                 action = SettingsAction.ClearCache,
+            ),
+        )
+
+    fun diagnosticsNodes(): List<SettingsNode> =
+        listOf(
+            ActionSettingsNode(
+                key = "$ENTRY_KEY.token_usage",
+                title = module.res.getString(R.string.token_usage_title),
+                icon = SettingsIcon.TokenUsage,
+                summary = { PromptSettings.tokenUsageSummary() },
+                action = SettingsAction.ShowTokenUsage,
+            ),
+            SwitchSettingsNode(
+                key = "$ENTRY_KEY.debug_log_enabled",
+                title = module.res.getString(R.string.debug_log_enabled),
+                icon = SettingsIcon.DebugLog,
+                checked = { module.config.debugLogEnabled },
+                summary = { SettingsOptions.enabledSummary(module.config.debugLogEnabled) },
+                onChanged = { module.config.debugLogEnabled = it },
+                rebuildsScreen = true,
+            ),
+            ActionSettingsNode(
+                key = "$ENTRY_KEY.export_debug_log",
+                title = module.res.getString(R.string.export_debug_log),
+                icon = SettingsIcon.ExportLog,
+                visible = { module.config.debugLogEnabled || FileLogger.stats().exists },
+                summary = { PromptSettings.debugLogStatsSummary() },
+                action = SettingsAction.ExportLog,
+            ),
+            ActionSettingsNode(
+                key = "$ENTRY_KEY.clear_debug_log",
+                title = module.res.getString(R.string.clear_debug_log),
+                icon = SettingsIcon.ClearLog,
+                visible = { FileLogger.stats().exists },
+                summary = { module.res.getString(R.string.clear_debug_log_summary) },
+                action = SettingsAction.ClearLog,
             ),
         )
 }

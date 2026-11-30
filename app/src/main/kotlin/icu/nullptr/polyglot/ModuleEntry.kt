@@ -12,6 +12,7 @@ import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.FileManager
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.DexKitRuntime
+import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.findClass
 import icu.nullptr.polyglot.util.findConstructorExact
@@ -71,6 +72,7 @@ class ModuleEntry : XposedModule() {
 
             fileManager = FileManager(context)
             config = ConfigManager(context, fileManager.configDir)
+            FileLogger.init(fileManager.logDir)
             TranslationCache.init(fileManager.cacheDir)
             registerAppLifecycleObserver(application)
 
