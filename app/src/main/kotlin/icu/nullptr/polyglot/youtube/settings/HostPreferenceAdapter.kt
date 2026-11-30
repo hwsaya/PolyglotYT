@@ -16,6 +16,7 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
     private val preferenceLayoutFields = WeakHashMap<Class<*>, Field>()
     private val preferenceIconSetters = WeakHashMap<Class<*>, Method>()
     private val switchCheckedSetters = WeakHashMap<Class<*>, Method>()
+    private val removePreferenceMethods = WeakHashMap<Class<*>, Method>()
 
     fun classesFor(classLoader: ClassLoader): HostPreferenceClasses =
         HostPreferenceClasses(
@@ -103,6 +104,17 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
     fun addPreference(group: Any, preference: Any, preferenceClass: Class<*>): Boolean =
         group.appendPreference(preference, preferenceClass)
 
+    fun removePreference(group: Any, preference: Any, preferenceClass: Class<*>): Boolean =
+        group.detachPreference(preference, preferenceClass)
+
+    fun setOrder(preference: Any, order: Int, context: Context, preferenceClass: Class<*>) {
+        val orderField = preferenceOrderFields[preferenceClass] ?: preferenceClass.findOrderField(context)
+            ?.also { preferenceOrderFields[preferenceClass] = it }
+            ?: return
+        orderField.isAccessible = true
+        orderField.setInt(preference, order)
+    }
+
     fun findPreferenceWithKey(
         group: Any,
         key: String,
@@ -115,11 +127,7 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
         )
 
     fun prepareOrderForTop(preference: Any, context: Context, preferenceClass: Class<*>) {
-        val orderField = preferenceOrderFields[preferenceClass] ?: preferenceClass.findOrderField(context)
-            ?.also { preferenceOrderFields[preferenceClass] = it }
-            ?: return
-        orderField.isAccessible = true
-        orderField.setInt(preference, PREFERENCE_TOP_ORDER)
+        setOrder(preference, PREFERENCE_TOP_ORDER, context, preferenceClass)
     }
 
     fun setSummary(preference: Any, summary: CharSequence) {
@@ -509,8 +517,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             val reverted = changedToTrue.filter { afterFalse[it] == false }
             if (reverted.isEmpty()) continue
 
-            // TwoStatePreference.setChecked(true) flips BOTH mChecked and mCheckedSet (size >= 2),
-            // and setChecked(false) flips only mChecked back while mCheckedSet stays true.
             if (changedToTrue.size >= 2 && reverted.size == 1) {
                 return method
             }
@@ -558,6 +564,45 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 method.invoke(this, entry)
             }
             if (entry in preferenceChildren(preferenceClass).orEmpty()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Removes a single Preference in-place from PreferenceGroup without replacing the PreferenceScreen
+     * or RecyclerView adapter, preserving scroll position natively.
+     */
+    private fun Any.detachPreference(entry: Any, preferenceClass: Class<*>): Boolean {
+        val beforeChildren = preferenceChildren(preferenceClass).orEmpty()
+        if (entry !in beforeChildren) return true
+
+        removePreferenceMethods[javaClass]?.let { cached ->
+            runCatching { cached.invoke(this, entry) }
+            if (entry !in preferenceChildren(preferenceClass).orEmpty()) {
+                return true
+            }
+        }
+
+        val candidates = javaClass.methodsInHierarchy()
+            .filter {
+                !Modifier.isStatic(it.modifiers) &&
+                    it != methods.addPreference &&
+                    (it.returnType == java.lang.Boolean.TYPE || it.returnType == java.lang.Void.TYPE) &&
+                    it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0].isAssignableFrom(preferenceClass)
+            }
+            .sortedBy { if (it.returnType == java.lang.Boolean.TYPE) 0 else 1 }
+            .toList()
+
+        for (method in candidates) {
+            runCatching {
+                method.isAccessible = true
+                method.invoke(this, entry)
+            }
+            if (entry !in preferenceChildren(preferenceClass).orEmpty()) {
+                removePreferenceMethods[javaClass] = method
                 return true
             }
         }
