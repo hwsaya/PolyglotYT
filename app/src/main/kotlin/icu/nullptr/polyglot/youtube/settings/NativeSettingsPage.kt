@@ -50,10 +50,13 @@ internal class NativeSettingsPage(
 
     private var currentScreen: ScreenState? = null
     private var systemBackCallback: OnBackInvokedCallback? = null
+    private var pendingHostReloadRunnable: Runnable? = null
+    private var pendingRestoreScroll: SavedScrollState? = null
 
     fun open() {
         toolbarTitle.capture()
         backStackKeys.clear()
+        pendingRestoreScroll = null
 
         val screen = renderScreen(PolyglotSettingsTree.root()) ?: return
         currentScreen = null
@@ -61,28 +64,37 @@ internal class NativeSettingsPage(
     }
 
     /**
-     * Called when YouTube asynchronously reloads its root settings (often creating a new Fragment
-     * inside the same SettingsActivity). Rebinds to the new Fragment and re-renders our active
-     * PolyglotYT screen onto the new Fragment's PreferenceManager so the user is never kicked out.
+     * Called when YouTube asynchronously reloads its root settings (sometimes twice within milliseconds).
+     * Coalesces rapid reloads, preserves any non-zero pending scroll position, and rebinds onto the new Fragment.
      */
     fun onHostRootReloaded(newFragment: Any, newRootScreen: Any) {
         val activeKey = currentScreen?.node?.key
-        val savedScroll = captureScrollParcelable()
+        val captured = captureScrollState()
+        if (captured != null && (pendingRestoreScroll == null || captured.verticalOffset > 0)) {
+            pendingRestoreScroll = captured
+        }
         fragment = newFragment
         rootScreen = newRootScreen
         if (activeKey == null) return
 
-        mainHandler.post {
+        pendingHostReloadRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingHostReloadRunnable = null
+            if (currentScreen == null) return@Runnable
             val freshRoot = PolyglotSettingsTree.root()
             val targetNode = findScreenNodeByKey(freshRoot, activeKey) ?: freshRoot
-            val rebuilt = renderScreen(targetNode) ?: return@post
+            val rebuilt = renderScreen(targetNode) ?: return@Runnable
             currentScreen = rebuilt
             if (adapter.showPreferenceScreen(fragment, rebuilt.screen)) {
                 toolbarTitle.show(rebuilt.node.title)
                 refreshSummaries()
-                restoreScrollParcelable(savedScroll)
+                val toRestore = pendingRestoreScroll
+                pendingRestoreScroll = null
+                restoreScrollAfterLayout(toRestore)
             }
         }
+        pendingHostReloadRunnable = runnable
+        mainHandler.post(runnable)
     }
 
     fun navigateBack(): Boolean {
@@ -117,6 +129,9 @@ internal class NativeSettingsPage(
     }
 
     private fun clearActiveState() {
+        pendingHostReloadRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingHostReloadRunnable = null
+        pendingRestoreScroll = null
         backStackKeys.clear()
         currentScreen = null
         unregisterSystemBackCallback()
@@ -634,7 +649,7 @@ internal class NativeSettingsPage(
      */
     private fun rebuildCurrentScreen() {
         val active = currentScreen ?: return
-        val savedScroll = captureScrollParcelable()
+        val savedScroll = captureScrollState()
         val freshRoot = PolyglotSettingsTree.root()
         val targetNode = findScreenNodeByKey(freshRoot, active.node.key) ?: freshRoot
         val screen = renderScreen(targetNode) ?: return
@@ -643,7 +658,7 @@ internal class NativeSettingsPage(
         if (adapter.showPreferenceScreen(fragment, screen.screen)) {
             toolbarTitle.show(screen.node.title)
             refreshSummaries()
-            restoreScrollParcelable(savedScroll)
+            restoreScrollAfterLayout(savedScroll)
         }
     }
 
@@ -657,30 +672,81 @@ internal class NativeSettingsPage(
         return null
     }
 
-    private fun captureScrollParcelable(): Parcelable? =
+    private fun captureScrollState(): SavedScrollState? =
         runCatching {
             val rootView = findFragmentRootView() ?: return@runCatching null
-            val binding = findScrollableLayoutManager(rootView) ?: return@runCatching null
-            binding.saveMethod.invoke(binding.layoutManager) as? Parcelable
+            val listView = findScrollableListView(rootView) ?: return@runCatching null
+            val offset = listView.verticalScrollOffsetCompat()
+            val parcelable = extractLayoutManagerBinding(listView)?.let { binding ->
+                binding.saveMethod.invoke(binding.layoutManager) as? Parcelable
+            }
+            if (offset <= 0 && parcelable == null) return@runCatching null
+            SavedScrollState(verticalOffset = offset, layoutParcelable = parcelable)
         }.getOrNull()
 
     /**
-     * Re-queries the LIVE RecyclerView / LayoutManager AFTER PreferenceFragmentCompat finishes
-     * binding the new PreferenceScreen adapter, so we always restore onto the new list rather than a discarded one.
+     * Waits for the live list view to complete its real layout pass (no blind fixed-delay timers)
+     * and restores the exact scroll position via LayoutManager Parcelable + framework scrollBy fallback.
      */
-    private fun restoreScrollParcelable(parcelable: Parcelable?) {
-        if (parcelable == null) return
-        val applyRestore = {
-            runCatching {
-                val rootView = findFragmentRootView() ?: return@runCatching
-                val liveBinding = findScrollableLayoutManager(rootView) ?: return@runCatching
-                liveBinding.restoreMethod.invoke(liveBinding.layoutManager, parcelable)
-            }
-        }
-        // First pass after PreferenceFragmentCompat's MSG_BIND_PREFERENCES, second pass after layout.
+    private fun restoreScrollAfterLayout(saved: SavedScrollState?) {
+        if (saved == null) return
+        if (saved.verticalOffset <= 0 && saved.layoutParcelable == null) return
+
         mainHandler.post {
-            applyRestore()
-            mainHandler.postDelayed({ applyRestore() }, 40L)
+            val rootView = findFragmentRootView() ?: return@post
+            val listView = findScrollableListView(rootView) ?: return@post
+
+            val restored = AtomicBoolean(false)
+            fun applyNow(target: ViewGroup) {
+                if (!restored.compareAndSet(false, true)) return
+                runCatching {
+                    val parcelable = saved.layoutParcelable
+                    if (parcelable != null) {
+                        extractLayoutManagerBinding(target)?.let { binding ->
+                            binding.restoreMethod.invoke(binding.layoutManager, parcelable)
+                        }
+                    }
+                    // Fallback using unobfuscated Android Framework View.scrollBy if still at top.
+                    if (saved.verticalOffset > 0) {
+                        target.post {
+                            val current = target.verticalScrollOffsetCompat()
+                            val delta = saved.verticalOffset - current
+                            if (delta > 0) {
+                                runCatching { target.scrollBy(0, delta) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val listener = object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(
+                    v: View,
+                    left: Int,
+                    top: Int,
+                    right: Int,
+                    bottom: Int,
+                    oldLeft: Int,
+                    oldTop: Int,
+                    oldRight: Int,
+                    oldBottom: Int,
+                ) {
+                    val vg = v as? ViewGroup ?: return
+                    if (vg.childCount > 0) {
+                        vg.removeOnLayoutChangeListener(this)
+                        applyNow(vg)
+                    }
+                }
+            }
+            listView.addOnLayoutChangeListener(listener)
+
+            // Safety cleanup in case the layout pass already finished before listener attachment.
+            listView.post {
+                if (!restored.get() && listView.childCount > 0) {
+                    listView.removeOnLayoutChangeListener(listener)
+                    applyNow(listView)
+                }
+            }
         }
     }
 
@@ -697,15 +763,22 @@ internal class NativeSettingsPage(
         return activity?.window?.decorView
     }
 
-    private fun findScrollableLayoutManager(root: View): LayoutManagerBinding? {
+    private fun findScrollableListView(root: View): ViewGroup? {
         if (root is ViewGroup) {
-            extractLayoutManagerBinding(root)?.let { return it }
+            if (extractLayoutManagerBinding(root) != null) return root
+            if (root.canScrollVertically(-1) || root.canScrollVertically(1)) return root
             for (i in 0 until root.childCount) {
-                findScrollableLayoutManager(root.getChildAt(i))?.let { return it }
+                findScrollableListView(root.getChildAt(i))?.let { return it }
             }
         }
         return null
     }
+
+    private fun View.verticalScrollOffsetCompat(): Int =
+        runCatching {
+            val method = computeVerticalScrollOffsetMethod ?: return@runCatching scrollY
+            (method.invoke(this) as? Int) ?: scrollY
+        }.getOrDefault(scrollY)
 
     private fun extractLayoutManagerBinding(viewGroup: ViewGroup): LayoutManagerBinding? {
         val getters = viewGroup.javaClass.methodsInHierarchy().filter { method ->
@@ -791,6 +864,11 @@ internal class NativeSettingsPage(
         val restoreMethod: Method,
     )
 
+    private data class SavedScrollState(
+        val verticalOffset: Int,
+        val layoutParcelable: Parcelable?,
+    )
+
     private data class ScreenState(
         val node: SettingsScreenNode,
         val screen: Any,
@@ -808,5 +886,11 @@ internal class NativeSettingsPage(
         const val EXPORT_LOG_THREAD_NAME = "PolyglotYT-ExportLog"
         const val EXPORT_CONFIG_THREAD_NAME = "PolyglotYT-ExportConfig"
         const val MAX_CONNECTIVITY_RESULT_LENGTH = 1000
+
+        val computeVerticalScrollOffsetMethod: Method? = runCatching {
+            View::class.java.getDeclaredMethod("computeVerticalScrollOffset").apply {
+                isAccessible = true
+            }
+        }.getOrNull()
     }
 }
