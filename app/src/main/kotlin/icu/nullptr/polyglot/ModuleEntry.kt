@@ -1,12 +1,16 @@
 package icu.nullptr.polyglot
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.res.AssetManager
 import android.content.res.Resources
+import android.os.Bundle
 import android.widget.Toast
+import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.core.FileManager
+import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.DexKitRuntime
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.findClass
@@ -20,6 +24,7 @@ import icu.nullptr.polyglot.youtube.SettingsHook
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 lateinit var module: ModuleEntry
 
@@ -66,6 +71,8 @@ class ModuleEntry : XposedModule() {
 
             fileManager = FileManager(context)
             config = ConfigManager(context, fileManager.configDir)
+            TranslationCache.init(fileManager.cacheDir)
+            registerAppLifecycleObserver(application)
 
             val amClass = findClass("android.content.res.AssetManager", javaClass.classLoader!!)
             val am = amClass.findConstructorExact().newInstance() as AssetManager
@@ -109,5 +116,31 @@ class ModuleEntry : XposedModule() {
         }
 
         logI(TAG, "Application.attach hook installed")
+    }
+
+    private fun registerAppLifecycleObserver(application: Application) {
+        val startedActivities = AtomicInteger(0)
+        application.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) {
+                    if (startedActivities.incrementAndGet() == 1) {
+                        TranslationScheduler.onAppBackgroundChanged(inBackground = false)
+                    }
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    if (startedActivities.decrementAndGet().coerceAtLeast(0) == 0) {
+                        startedActivities.set(0)
+                        TranslationScheduler.onAppBackgroundChanged(inBackground = true)
+                    }
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityResumed(activity: Activity) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
     }
 }

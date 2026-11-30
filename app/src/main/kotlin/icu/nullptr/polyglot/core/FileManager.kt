@@ -7,9 +7,11 @@ class FileManager(context: Context) {
 
     val configDir = filesDir.resolve("config")
     val dexKitDir = filesDir.resolve("dexkit")
+    val cacheDir = filesDir.resolve("cache")
 
     init {
         configDir.mkdirs()
         dexKitDir.mkdirs()
+        cacheDir.mkdirs()
     }
 }

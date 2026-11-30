@@ -9,8 +9,8 @@ import icu.nullptr.polyglot.captions.BilingualFormatter
 import icu.nullptr.polyglot.captions.CaptionCue
 import icu.nullptr.polyglot.captions.CaptionLanguageState
 import icu.nullptr.polyglot.captions.CaptionSession
+import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.module
-import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.util.hook
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logI
@@ -74,10 +74,10 @@ object CaptionHook : BaseHook {
 
         hook(method) { chain ->
             val result = chain.proceed()
-            if (module.config.enabled) {
-                val newCues = observeTimeline(result)
-                requestTranslations(newCues, source = "timeline")
-                logObservedCueCount(newCues.size, source = "timeline")
+            val cues = extractTimelineCues(result)
+            if (cues.isNotEmpty()) {
+                TranslationScheduler.onTimelineObserved(cues, session, ::refreshVisibleRenderers)
+                logObservedCueCount(cues.size, source = "timeline")
             }
             result
         }
@@ -120,6 +120,8 @@ object CaptionHook : BaseHook {
                     val length = normalizedOriginal.length
                     logV(name, "Observed rendered caption text, length=$length")
                 }
+
+                TranslationScheduler.onRenderedText(normalizedOriginal, session, ::refreshVisibleRenderers)
 
                 session.translatedCueContaining(normalizedOriginal)?.let { translation ->
                     val replacement = replacementForTranslatedCue(
@@ -188,9 +190,11 @@ object CaptionHook : BaseHook {
         for (method in methods) {
             hook(method) { chain ->
                 if (module.config.enabled) {
-                    val newCues = observeCueList(chain.getArg(0))
-                    requestTranslations(newCues, source = "overlay")
-                    logObservedCueCount(newCues.size, source = "overlay")
+                    val cues = extractCueList(chain.getArg(0))
+                    if (cues.isNotEmpty()) {
+                        TranslationScheduler.onOverlayObserved(cues, session, ::refreshVisibleRenderers)
+                        logObservedCueCount(cues.size, source = "overlay")
+                    }
                 }
                 chain.proceed()
             }
@@ -205,7 +209,7 @@ object CaptionHook : BaseHook {
         return installed > 0
     }
 
-    private fun observeTimeline(result: Any?): List<CaptionCue> {
+    private fun extractTimelineCues(result: Any?): List<CaptionCue> {
         if (result == null) return emptyList()
 
         val lists = result.instanceFieldValues()
@@ -235,15 +239,14 @@ object CaptionHook : BaseHook {
                 ),
             )
         }
-        return session.observeNewCues(cues)
+        return cues
     }
 
-    private fun observeCueList(arg: Any?): List<CaptionCue> {
+    private fun extractCueList(arg: Any?): List<CaptionCue> {
         val list = arg as? List<*> ?: return emptyList()
-        val cues = list.mapNotNull { item ->
+        return list.mapNotNull { item ->
             item?.toCaptionCue()
         }
-        return session.observeNewCues(cues)
     }
 
     private fun Any.toCaptionCue(): CaptionCue? {
@@ -323,31 +326,14 @@ object CaptionHook : BaseHook {
         }
     }
 
-    private fun requestTranslations(cues: List<CaptionCue>, source: String) {
-        for (cue in cues) {
-            requestTranslation(cue.text, source)
-        }
-    }
-
-    private fun requestTranslation(text: String, source: String) {
-        if (session.translationFor(text) != null) return
-
-        val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
-        TranslationManager.translateAsync(
-            text = text,
-            context = "YouTube subtitle $source",
-            sourceLanguage = sourceLanguage,
-        ) { original, translated ->
-            session.putTranslation(original, translated)
-            logV(name, "Translated caption from $source, sourceLanguage=$sourceLanguage, length=${original.length}")
-            refreshVisibleRenderers(original, source)
-        }
-    }
-
     private fun observeCaptionTrack(track: Any?, source: String) {
-        if (!CaptionLanguageState.updateFromCaptionTrack(track, source)) return
+        val update = CaptionLanguageState.inspectCaptionTrack(track, source)
+        TranslationScheduler.onCaptionTrackChanged(
+            languageChanged = update.languageChanged,
+            disabled = update.captionsDisabled,
+        )
+        if (!update.languageChanged) return
 
-        session.clear()
         synchronized(rendererStates) {
             rendererStates.clear()
         }

@@ -2,6 +2,7 @@ package icu.nullptr.polyglot.core
 
 import android.content.Context
 import com.tencent.mmkv.MMKV
+import icu.nullptr.polyglot.settings.PromptDefaults
 import java.io.File
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
@@ -16,9 +17,9 @@ class ConfigManager(context: Context, directory: File) {
 
     var subtitleMode: String by Pref("bilingual_order", SUBTITLE_ORIGINAL_FIRST)
 
-    var requestTimeoutMs: Int by Pref("request_timeout_ms", 45000)
+    var requestTimeoutMs: Int by Pref("request_timeout_ms", 30000)
 
-    var maxRetries: Int by Pref("max_retries", 2)
+    var maxRetries: Int by Pref("max_retries", 1)
 
     var microsoftEndpoint: String by Pref(
         "microsoft_endpoint",
@@ -38,16 +39,35 @@ class ConfigManager(context: Context, directory: File) {
 
     var openAiModel: String by Pref("openai_model", "gpt-4o-mini")
 
-    var openAiSystemPrompt: String by Pref(
-        "openai_system_prompt",
-        "You are a professional, authentic machine translation engine.",
+    var openAiTranslationMode: String by Pref("openai_translation_mode", TRANSLATION_MODE_BATCH_CONTEXT)
+
+    var probeLines: Int by Pref("probe_lines", 3)
+
+    var debounceMs: Long by Pref("debounce_ms", 3000L)
+
+    var batchSize: Int by Pref("batch_size", 15)
+
+    var prefetchChunks: Int by Pref("prefetch_chunks", 1)
+
+    var localCacheEnabled: Boolean by Pref("local_cache_enabled", true)
+
+    var openAiSystemPrompt: String by Pref("openai_system_prompt", PromptDefaults.SYSTEM)
+
+    var openAiUserPrompt: String by Pref("openai_user_prompt", PromptDefaults.USER)
+
+    var openAiBatchPrompt: String by Pref("openai_batch_prompt", PromptDefaults.BATCH)
+
+    // "default": send nothing extra; "off" / "on": merge the matching JSON object below into the request.
+    var openAiThinking: String by Pref("openai_thinking", THINKING_DEFAULT)
+
+    var openAiThinkingOffParams: String by Pref(
+        "openai_thinking_off_params",
+        "{\"reasoning_effort\": \"none\"}",
     )
 
-    var openAiUserPrompt: String by Pref(
-        "openai_user_prompt",
-        "Translate the following subtitle text into {{to}}. " +
-            "If translation is unnecessary, return the original text. " +
-            "NO explanations. NO notes:\n\n{{origin}}",
+    var openAiThinkingOnParams: String by Pref(
+        "openai_thinking_on_params",
+        "{\"reasoning_effort\": \"medium\"}",
     )
 
     private inner class Pref<T>(
@@ -93,5 +113,12 @@ class ConfigManager(context: Context, directory: File) {
         const val SUBTITLE_ORIGINAL_FIRST = "original_first"
         const val SUBTITLE_TRANSLATION_FIRST = "translation_first"
         const val SUBTITLE_TRANSLATION_ONLY = "translation_only"
+
+        const val TRANSLATION_MODE_BATCH_CONTEXT = "batch_context"
+        const val TRANSLATION_MODE_SINGLE_LINE = "single_line"
+
+        const val THINKING_DEFAULT = "default"
+        const val THINKING_OFF = "off"
+        const val THINKING_ON = "on"
     }
 }

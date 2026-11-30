@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="openai_translation_mode">翻译模式</string>
+    <string name="translation_mode_batch_context">批量上下文（推荐，更省 Token）</string>
+    <string name="translation_mode_single_line">逐句兼容（无上下文）</string>
+    <string name="probe_lines">首屏探路句数</string>
+    <string name="probe_lines_off">关闭（等待防抖后再翻）</string>
+    <string name="debounce_delay">批量启动防抖</string>
+    <string name="debounce_off">关闭（立即启动）</string>
+    <string name="batch_size">每批翻译句数</string>
+    <string name="prefetch_chunks">提前预取块数</string>
+    <string name="prefetch_off">关闭（仅翻译当前块）</string>
+    <string name="lines_count">%1$d 句</string>
+    <string name="lines_count_recommended">%1$d 句（推荐）</string>
+    <string name="seconds_int">%1$d 秒</string>
+    <string name="seconds_decimal">%1$s 秒</string>
+    <string name="seconds_recommended">%1$d 秒（推荐）</string>
+    <string name="chunks_count">%1$d 块</string>
+    <string name="chunks_count_recommended">%1$d 块（推荐）</string>
+    <string name="openai_thinking">思考模式</string>
+    <string name="thinking_default">默认（不附加参数）</string>
+    <string name="thinking_off">关闭</string>
+    <string name="thinking_on">开启</string>
+    <string name="openai_thinking_off_params">关闭思考时附加的请求参数（JSON）</string>
+    <string name="openai_thinking_on_params">开启思考时附加的请求参数（JSON）</string>
+    <string name="openai_system_prompt">系统提示词（留空 = 默认）</string>
+    <string name="openai_user_prompt">单句提示词：可用 {{to}} {{origin}} {{context}}（留空 = 默认）</string>
+    <string name="openai_batch_prompt">批量提示词：可用 {{to}}（留空 = 默认）</string>
+    <string name="prompt_default">默认</string>
+    <string name="json_invalid">JSON 格式无效，已忽略</string>
+    <string name="local_cache_enabled">本地翻译缓存</string>
+    <string name="clear_local_cache">清空翻译缓存</string>
+    <string name="local_cache_empty">暂无缓存</string>
+    <string name="local_cache_stats">已缓存 %1$d 条（%2$s）</string>
+    <string name="clear_local_cache_done">已清空 %1$d 条翻译缓存</string>
+</resources>

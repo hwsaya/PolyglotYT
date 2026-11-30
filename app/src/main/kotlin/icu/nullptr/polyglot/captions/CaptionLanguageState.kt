@@ -16,24 +16,41 @@ object CaptionLanguageState {
     @Volatile
     private var sourceLanguage = AUTO_LANGUAGE
 
+    data class TrackUpdate(
+        val languageChanged: Boolean,
+        val captionsDisabled: Boolean,
+    )
+
     fun currentSourceLanguage(): String =
         sourceLanguage.ifBlank { AUTO_LANGUAGE }
 
-    fun updateFromCaptionTrack(track: Any?, source: String): Boolean {
-        val info = CaptionTrackInfo.from(track) ?: return false
-        if (info.isPseudoOption) return false
+    fun updateFromCaptionTrack(track: Any?, source: String): Boolean =
+        inspectCaptionTrack(track, source).languageChanged
 
-        val language = info.languageCode ?: return false
+    fun inspectCaptionTrack(track: Any?, source: String): TrackUpdate {
+        val info = CaptionTrackInfo.from(track) ?: return TrackUpdate(languageChanged = false, captionsDisabled = false)
+        if (info.isDisableOption) {
+            logD(TAG, "Detected YouTube captions disabled from $source")
+            return TrackUpdate(languageChanged = false, captionsDisabled = true)
+        }
+        if (info.isPseudoOption) {
+            return TrackUpdate(languageChanged = false, captionsDisabled = false)
+        }
+
+        val language = info.languageCode ?: return TrackUpdate(languageChanged = false, captionsDisabled = false)
         val previous = sourceLanguage
-        if (previous == language) return false
+        if (previous == language) {
+            return TrackUpdate(languageChanged = false, captionsDisabled = false)
+        }
 
         sourceLanguage = language
         logD(TAG, "Detected YouTube caption language: $previous -> $language from $source")
-        return true
+        return TrackUpdate(languageChanged = true, captionsDisabled = false)
     }
 
     private data class CaptionTrackInfo(
         val languageCode: String?,
+        val isDisableOption: Boolean,
         val isPseudoOption: Boolean,
     ) {
         companion object {
@@ -43,14 +60,14 @@ object CaptionLanguageState {
                 val strings = track.instanceStringValues()
                 if (strings.isEmpty()) return null
 
-                val isPseudoOption = strings.any {
-                    it == DISABLE_CAPTIONS_OPTION || it == AUTO_TRANSLATE_CAPTIONS_OPTION
-                }
+                val isDisableOption = strings.any { it == DISABLE_CAPTIONS_OPTION }
+                val isPseudoOption = isDisableOption || strings.any { it == AUTO_TRANSLATE_CAPTIONS_OPTION }
                 val directLanguage = strings.firstNotNullOfOrNull { normalizeLanguageCode(it) }
                 val vssLanguage = strings.firstNotNullOfOrNull { languageFromVssId(it) }
 
                 return CaptionTrackInfo(
                     languageCode = directLanguage ?: vssLanguage,
+                    isDisableOption = isDisableOption,
                     isPseudoOption = isPseudoOption,
                 )
             }

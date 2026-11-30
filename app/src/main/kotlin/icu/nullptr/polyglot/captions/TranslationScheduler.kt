@@ -1,0 +1,646 @@
+package icu.nullptr.polyglot.captions
+
+import android.os.Handler
+import android.os.Looper
+import icu.nullptr.polyglot.core.ConfigManager
+import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.translate.TranslationManager
+import icu.nullptr.polyglot.util.logD
+import icu.nullptr.polyglot.util.logV
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * Demand-driven sliding-window translation scheduler.
+ *
+ * Decouples all session lifecycle, new-video detection, cold-start probing,
+ * debounce, prefetch windowing, failure cooldown, and cancellation logic
+ * from YouTube hook code so upstream hook updates merge cleanly.
+ */
+object TranslationScheduler {
+    private const val TAG = "TranslationScheduler"
+    private const val SAME_VIDEO_OVERLAP_THRESHOLD = 0.70
+    private const val EARLY_UNLOCK_MIN_ELAPSED_MS = 1_500L
+    private const val CONTEXT_LINES_BEFORE = 2
+    private const val CONTEXT_LINES_AFTER = 1
+    private const val BASE_COOLDOWN_MS = 8_000L
+    private const val MAX_COOLDOWN_MS = 30_000L
+
+    private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var sessionGeneration = 0L
+    private var sessionRef: CaptionSession? = null
+    private var refreshCallback: ((original: String, source: String) -> Unit)? = null
+
+    private var timelineCues: List<CaptionCue> = emptyList()
+    private var timelineTextSet: Set<String> = emptySet()
+    private var chunks: List<SubtitleChunk> = emptyList()
+    private var cueIndexByText: Map<String, List<Int>> = emptyMap()
+
+    private var playbackMs: Long = 0L
+    private var firstRenderMs: Long = 0L
+    private var probeDispatched: Boolean = false
+    private var probeEndCueIndex: Int = -1
+    private var warmupUnlocked: Boolean = false
+    private var debounceRunnable: Runnable? = null
+
+    @Volatile
+    private var isInBackground: Boolean = false
+
+    @Volatile
+    private var captionsDisabled: Boolean = false
+
+    private enum class ChunkState {
+        IDLE,
+        IN_FLIGHT,
+        DONE,
+        COOLDOWN,
+    }
+
+    private class SubtitleChunk(
+        val index: Int,
+        val cues: List<CaptionCue>,
+        val contextBefore: List<String>,
+        val contextAfter: List<String>,
+        val startMs: Long,
+        val endMs: Long,
+    ) {
+        var state: ChunkState = ChunkState.IDLE
+        var retryAfterMs: Long = 0L
+        var failureCount: Int = 0
+    }
+
+    /**
+     * Called when YouTube builds a subtitle timeline.
+     * Only indexes and chunks cues locally — dispatches ZERO network requests until captions render.
+     */
+    fun onTimelineObserved(
+        cues: List<CaptionCue>,
+        session: CaptionSession,
+        onTranslated: (original: String, source: String) -> Unit,
+    ) {
+        if (cues.isEmpty()) return
+
+        val sorted = cues
+            .filter { it.normalizedText().isNotEmpty() }
+            .sortedWith(compareBy<CaptionCue>({ it.startMs }, { it.windowId }))
+        if (sorted.isEmpty()) return
+
+        val incomingTexts = sorted.mapTo(HashSet(sorted.size * 2)) { it.normalizedText() }
+
+        synchronized(lock) {
+            sessionRef = session
+            refreshCallback = onTranslated
+            captionsDisabled = false
+
+            val isSameVideoReload = timelineTextSet.isNotEmpty() &&
+                overlapRatio(incomingTexts, timelineTextSet) >= SAME_VIDEO_OVERLAP_THRESHOLD
+
+            if (isSameVideoReload) {
+                // Quality/audio reload of the same video: keep session, translations, and in-flight work.
+                session.observeNewCues(sorted)
+                logV(TAG, "Ignored same-video timeline reload, cues=${sorted.size}")
+                return
+            }
+
+            // New video detected (even if source language is unchanged).
+            resetSessionLocked(clearSession = true)
+            session.observeNewCues(sorted)
+
+            timelineCues = sorted
+            timelineTextSet = incomingTexts
+            rebuildChunksLocked(sorted)
+
+            logD(TAG, "Indexed new timeline: cues=${sorted.size}, chunks=${chunks.size}, gen=$sessionGeneration")
+        }
+    }
+
+    /**
+     * Called when YouTube pushes live/overlay cues (e.g. Shorts, live streams, rolling ASR).
+     * Ignored when a full timeline is already active to prevent duplicate requests.
+     */
+    fun onOverlayObserved(
+        cues: List<CaptionCue>,
+        session: CaptionSession,
+        onTranslated: (original: String, source: String) -> Unit,
+    ) {
+        if (cues.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return
+
+        val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
+        if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return
+
+        val toTranslate: List<CaptionCue>
+        val generation: Long
+        synchronized(lock) {
+            sessionRef = session
+            refreshCallback = onTranslated
+
+            // When a timeline is present, sliding window drives everything.
+            if (chunks.isNotEmpty()) return
+
+            val newlyObserved = session.observeNewCues(cues)
+            if (newlyObserved.isEmpty()) return
+
+            val now = System.currentTimeMillis()
+            if (firstRenderMs == 0L) {
+                firstRenderMs = now
+                scheduleDebounceUnlockLocked(generation = sessionGeneration)
+            }
+
+            generation = sessionGeneration
+            toTranslate = if (warmupUnlocked) {
+                newlyObserved
+            } else {
+                val probeLimit = effectiveProbeLines()
+                if (!probeDispatched && probeLimit > 0) {
+                    probeDispatched = true
+                    newlyObserved.take(probeLimit)
+                } else {
+                    emptyList()
+                }
+            }
+        }
+
+        if (toTranslate.isEmpty()) return
+        dispatchCueSlice(
+            cues = toTranslate,
+            contextBefore = emptyList(),
+            contextAfter = emptyList(),
+            source = "overlay",
+            generation = generation,
+            urgent = true,
+            useBatch = false,
+            onFinished = {},
+        )
+    }
+
+    /**
+     * Called when YouTube actually renders a caption line on screen.
+     * Drives cold-start probing, debounce unlocking, and sliding-window prefetching.
+     */
+    fun onRenderedText(
+        normalizedText: String,
+        session: CaptionSession,
+        onTranslated: (original: String, source: String) -> Unit,
+    ) {
+        if (normalizedText.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return
+
+        val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
+        if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return
+
+        var probeSlice: List<CaptionCue>? = null
+        var probeBefore: List<String> = emptyList()
+        var probeAfter: List<String> = emptyList()
+        var probeGeneration = 0L
+
+        val chunksToDispatch = ArrayList<Pair<SubtitleChunk, Boolean>>()
+        var dispatchGeneration = 0L
+
+        synchronized(lock) {
+            sessionRef = session
+            refreshCallback = onTranslated
+
+            if (chunks.isEmpty()) return
+
+            val cueIndex = findCueIndexLocked(normalizedText, playbackMs)
+            if (cueIndex < 0) return
+
+            val cue = timelineCues[cueIndex]
+            if (cue.startMs >= 0L) {
+                playbackMs = cue.startMs
+            }
+
+            val now = System.currentTimeMillis()
+            if (firstRenderMs == 0L) {
+                firstRenderMs = now
+                scheduleDebounceUnlockLocked(generation = sessionGeneration)
+            }
+
+            // 1. Cold-start probe: immediately translate a tiny slice around the first rendered cue
+            // (works both from 0:00 and when resuming from the middle of a video).
+            val probeLimit = effectiveProbeLines()
+            if (!probeDispatched && probeLimit > 0) {
+                probeDispatched = true
+                val endExclusive = minOf(cueIndex + probeLimit, timelineCues.size)
+                probeEndCueIndex = endExclusive - 1
+                val slice = timelineCues.subList(cueIndex, endExclusive)
+                    .filter { session.translationFor(it.text) == null }
+                if (slice.isNotEmpty()) {
+                    probeSlice = slice
+                    probeBefore = timelineCues
+                        .subList(maxOf(0, cueIndex - CONTEXT_LINES_BEFORE), cueIndex)
+                        .map { it.text }
+                    probeAfter = timelineCues
+                        .subList(endExclusive, minOf(timelineCues.size, endExclusive + CONTEXT_LINES_AFTER))
+                        .map { it.text }
+                    probeGeneration = sessionGeneration
+                }
+            }
+
+            // 2. Speed-aware early unlock (e.g. 2x playback reaching the last probe cue).
+            val debounceMs = module.config.debounceMs.coerceAtLeast(0L)
+            if (!warmupUnlocked) {
+                val elapsed = now - firstRenderMs
+                val reachedProbeEnd = probeEndCueIndex >= 0 && cueIndex >= probeEndCueIndex
+                if (debounceMs == 0L || elapsed >= debounceMs ||
+                    (reachedProbeEnd && elapsed >= EARLY_UNLOCK_MIN_ELAPSED_MS)
+                ) {
+                    warmupUnlocked = true
+                    cancelDebounceLocked()
+                }
+            }
+
+            // 3. Sliding window dispatch once unlocked.
+            if (warmupUnlocked) {
+                val currentChunkIdx = findChunkIndexForCueLocked(cueIndex)
+                if (currentChunkIdx >= 0) {
+                    dispatchGeneration = sessionGeneration
+                    collectWindowChunksLocked(currentChunkIdx, now, chunksToDispatch)
+                }
+            }
+        }
+
+        probeSlice?.let { slice ->
+            val useBatch = isBatchContextActive() && slice.size > 1
+            dispatchCueSlice(
+                cues = slice,
+                contextBefore = probeBefore,
+                contextAfter = probeAfter,
+                source = "probe",
+                generation = probeGeneration,
+                urgent = true,
+                useBatch = useBatch,
+                onFinished = {},
+            )
+        }
+
+        for ((chunk, urgent) in chunksToDispatch) {
+            dispatchChunk(chunk, dispatchGeneration, urgent)
+        }
+    }
+
+    /** Called when YouTube reports a caption track change or CC off. */
+    fun onCaptionTrackChanged(languageChanged: Boolean, disabled: Boolean) {
+        synchronized(lock) {
+            if (disabled) {
+                captionsDisabled = true
+                cancelActiveWorkLocked()
+                logD(TAG, "Captions disabled by user; cancelled pending translations")
+                return
+            }
+
+            captionsDisabled = false
+            if (languageChanged) {
+                resetSessionLocked(clearSession = true)
+                logD(TAG, "Caption language changed; reset translation session")
+            }
+        }
+    }
+
+    /** Called when the user toggles the PolyglotYT enable switch or player quick button. */
+    fun onEnabledChanged(enabled: Boolean) {
+        synchronized(lock) {
+            if (!enabled) {
+                cancelActiveWorkLocked()
+                logD(TAG, "Module disabled; cancelled active translations")
+            }
+        }
+    }
+
+    /** Called by Application.ActivityLifecycleCallbacks when YouTube enters/leaves background. */
+    fun onAppBackgroundChanged(inBackground: Boolean) {
+        isInBackground = inBackground
+        if (inBackground) {
+            synchronized(lock) {
+                cancelActiveWorkLocked()
+                logD(TAG, "App entered background; cancelled active translations")
+            }
+        }
+    }
+
+    private fun scheduleDebounceUnlockLocked(generation: Long) {
+        cancelDebounceLocked()
+        val delayMs = module.config.debounceMs.coerceAtLeast(0L)
+        if (delayMs == 0L) {
+            warmupUnlocked = true
+            return
+        }
+
+        val runnable = Runnable {
+            val chunksToDispatch = ArrayList<Pair<SubtitleChunk, Boolean>>()
+            var dispatchGeneration = 0L
+            synchronized(lock) {
+                if (generation != sessionGeneration || !module.config.enabled || isInBackground || captionsDisabled) {
+                    return@Runnable
+                }
+                warmupUnlocked = true
+                debounceRunnable = null
+                if (chunks.isNotEmpty()) {
+                    val currentChunkIdx = findChunkIndexForPlaybackLocked(playbackMs)
+                    if (currentChunkIdx >= 0) {
+                        dispatchGeneration = sessionGeneration
+                        collectWindowChunksLocked(currentChunkIdx, System.currentTimeMillis(), chunksToDispatch)
+                    }
+                }
+            }
+            for ((chunk, urgent) in chunksToDispatch) {
+                dispatchChunk(chunk, dispatchGeneration, urgent)
+            }
+        }
+        debounceRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelDebounceLocked() {
+        debounceRunnable?.let { mainHandler.removeCallbacks(it) }
+        debounceRunnable = null
+    }
+
+    private fun cancelActiveWorkLocked() {
+        cancelDebounceLocked()
+        sessionGeneration++
+        TranslationManager.cancelAll(sessionGeneration)
+        for (chunk in chunks) {
+            if (chunk.state == ChunkState.IN_FLIGHT) {
+                chunk.state = ChunkState.IDLE
+            }
+        }
+    }
+
+    private fun resetSessionLocked(clearSession: Boolean) {
+        cancelDebounceLocked()
+        sessionGeneration++
+        TranslationManager.cancelAll(sessionGeneration)
+        timelineCues = emptyList()
+        timelineTextSet = emptySet()
+        chunks = emptyList()
+        cueIndexByText = emptyMap()
+        playbackMs = 0L
+        firstRenderMs = 0L
+        probeDispatched = false
+        probeEndCueIndex = -1
+        warmupUnlocked = false
+        if (clearSession) {
+            sessionRef?.clear()
+        }
+    }
+
+    private fun rebuildChunksLocked(sorted: List<CaptionCue>) {
+        val batchSize = module.config.batchSize.coerceIn(5, 50)
+        val builtChunks = ArrayList<SubtitleChunk>()
+        val indexMap = HashMap<String, MutableList<Int>>(sorted.size * 2)
+
+        sorted.forEachIndexed { idx, cue ->
+            indexMap.getOrPut(cue.normalizedText()) { ArrayList(1) }.add(idx)
+        }
+
+        var start = 0
+        var chunkIdx = 0
+        while (start < sorted.size) {
+            val end = minOf(start + batchSize, sorted.size)
+            val before = sorted.subList(maxOf(0, start - CONTEXT_LINES_BEFORE), start).map { it.text }
+            val after = sorted.subList(end, minOf(sorted.size, end + CONTEXT_LINES_AFTER)).map { it.text }
+            val spanStart = if (start == 0) 0L else maxOf(0L, sorted[start].startMs)
+            val spanEnd = if (end < sorted.size) maxOf(spanStart, sorted[end].startMs - 1) else Long.MAX_VALUE
+
+            builtChunks.add(
+                SubtitleChunk(
+                    index = chunkIdx++,
+                    cues = sorted.subList(start, end),
+                    contextBefore = before,
+                    contextAfter = after,
+                    startMs = spanStart,
+                    endMs = spanEnd,
+                ),
+            )
+            start = end
+        }
+
+        chunks = builtChunks
+        cueIndexByText = indexMap
+    }
+
+    private fun collectWindowChunksLocked(
+        currentChunkIdx: Int,
+        now: Long,
+        out: MutableList<Pair<SubtitleChunk, Boolean>>,
+    ) {
+        val prefetchCount = if (isBatchContextActive()) {
+            module.config.prefetchChunks.coerceIn(0, 3)
+        } else {
+            // In single-line compatibility mode, keep at most 1 chunk ahead to stay light.
+            module.config.prefetchChunks.coerceIn(0, 1)
+        }
+        val lastIdx = minOf(currentChunkIdx + prefetchCount, chunks.lastIndex)
+
+        for (idx in currentChunkIdx..lastIdx) {
+            val chunk = chunks[idx]
+            when (chunk.state) {
+                ChunkState.DONE, ChunkState.IN_FLIGHT -> continue
+                ChunkState.COOLDOWN -> {
+                    if (now < chunk.retryAfterMs) continue
+                }
+                ChunkState.IDLE -> Unit
+            }
+            chunk.state = ChunkState.IN_FLIGHT
+            out.add(chunk to (idx == currentChunkIdx))
+        }
+    }
+
+    private fun dispatchChunk(chunk: SubtitleChunk, generation: Long, urgent: Boolean) {
+        val session = sessionRef ?: return
+        val pending = chunk.cues.filter { session.translationFor(it.text) == null }
+        if (pending.isEmpty()) {
+            synchronized(lock) {
+                if (generation == sessionGeneration) {
+                    chunk.state = ChunkState.DONE
+                }
+            }
+            return
+        }
+
+        val useBatch = isBatchContextActive() && pending.size > 1
+        dispatchCueSlice(
+            cues = pending,
+            contextBefore = if (useBatch) chunk.contextBefore else emptyList(),
+            contextAfter = if (useBatch) chunk.contextAfter else emptyList(),
+            source = "chunk#${chunk.index}",
+            generation = generation,
+            urgent = urgent,
+            useBatch = useBatch,
+            onFinished = { succeeded ->
+                synchronized(lock) {
+                    if (generation != sessionGeneration) return@synchronized
+                    if (succeeded) {
+                        chunk.state = ChunkState.DONE
+                        chunk.failureCount = 0
+                        chunk.retryAfterMs = 0L
+                    } else {
+                        chunk.failureCount++
+                        val delay = (BASE_COOLDOWN_MS * chunk.failureCount).coerceAtMost(MAX_COOLDOWN_MS)
+                        chunk.retryAfterMs = System.currentTimeMillis() + delay
+                        chunk.state = ChunkState.COOLDOWN
+                        logD(TAG, "Chunk #${chunk.index} entered cooldown for ${delay}ms (failures=${chunk.failureCount})")
+                    }
+                }
+            },
+        )
+    }
+
+    private fun dispatchCueSlice(
+        cues: List<CaptionCue>,
+        contextBefore: List<String>,
+        contextAfter: List<String>,
+        source: String,
+        generation: Long,
+        urgent: Boolean,
+        useBatch: Boolean,
+        onFinished: (Boolean) -> Unit,
+    ) {
+        val session = sessionRef ?: run {
+            onFinished(false)
+            return
+        }
+        val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
+        val targetLanguage = module.config.targetLanguage
+        val texts = cues.map { it.normalizedText() }.filter { it.isNotEmpty() }.distinct()
+        if (texts.isEmpty()) {
+            onFinished(true)
+            return
+        }
+
+        val onItemTranslated: (String, String) -> Unit = { original, translated ->
+            val active = synchronized(lock) { generation == sessionGeneration }
+            if (active) {
+                session.putTranslation(original, translated)
+                refreshCallback?.invoke(original, source)
+            }
+        }
+
+        if (useBatch && TranslationManager.supportsBatching()) {
+            val submitted = TranslationManager.translateBatchAsync(
+                texts = texts,
+                context = "YouTube subtitle $source",
+                sourceLanguage = sourceLanguage,
+                targetLanguage = targetLanguage,
+                contextBefore = contextBefore,
+                contextAfter = contextAfter,
+                generation = generation,
+                urgent = urgent,
+                onTranslated = onItemTranslated,
+                onComplete = onFinished,
+            )
+            if (!submitted) {
+                onFinished(false)
+            }
+        } else {
+            // Single-line mode (or Google/Microsoft providers): still check SQLite cache & respect generation.
+            val submitted = TranslationManager.translateSliceIndividuallyAsync(
+                texts = texts,
+                context = "YouTube subtitle $source",
+                sourceLanguage = sourceLanguage,
+                targetLanguage = targetLanguage,
+                generation = generation,
+                urgent = urgent,
+                onTranslated = onItemTranslated,
+                onComplete = onFinished,
+            )
+            if (!submitted) {
+                onFinished(false)
+            }
+        }
+    }
+
+    private fun findCueIndexLocked(normalizedText: String, nearMs: Long): Int {
+        // Fast exact match first.
+        cueIndexByText[normalizedText]?.let { indices ->
+            return closestCueIndexLocked(indices, nearMs)
+        }
+        // Fallback: fragment contained in a multi-line cue.
+        var bestIdx = -1
+        var bestDist = Long.MAX_VALUE
+        for (i in timelineCues.indices) {
+            val cue = timelineCues[i]
+            val cueText = cue.normalizedText()
+            if (!cueText.contains(normalizedText)) continue
+            val dist = if (cue.startMs >= 0L) abs(cue.startMs - nearMs) else Long.MAX_VALUE / 2
+            if (bestIdx < 0 || dist < bestDist) {
+                bestIdx = i
+                bestDist = dist
+            }
+        }
+        return bestIdx
+    }
+
+    private fun closestCueIndexLocked(indices: List<Int>, nearMs: Long): Int {
+        if (indices.size == 1) return indices[0]
+        var bestIdx = indices[0]
+        var bestDist = Long.MAX_VALUE
+        for (idx in indices) {
+            val start = timelineCues[idx].startMs
+            val dist = if (start >= 0L) abs(start - nearMs) else Long.MAX_VALUE / 2
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    private fun findChunkIndexForCueLocked(cueIndex: Int): Int {
+        if (chunks.isEmpty() || cueIndex < 0) return -1
+        val batchSize = module.config.batchSize.coerceIn(5, 50)
+        val estimated = (cueIndex / batchSize).coerceIn(0, chunks.lastIndex)
+        return estimated
+    }
+
+    private fun findChunkIndexForPlaybackLocked(positionMs: Long): Int {
+        if (chunks.isEmpty()) return -1
+        val idx = chunks.indexOfFirst { positionMs in it.startMs..it.endMs }
+        return if (idx >= 0) idx else 0
+    }
+
+    private fun effectiveProbeLines(): Int =
+        if (isBatchContextActive()) {
+            module.config.probeLines.coerceIn(0, 10)
+        } else {
+            minOf(module.config.probeLines.coerceIn(0, 5), 3)
+        }
+
+    private fun isBatchContextActive(): Boolean =
+        module.config.provider == ConfigManager.PROVIDER_OPENAI &&
+            module.config.openAiTranslationMode == ConfigManager.TRANSLATION_MODE_BATCH_CONTEXT
+
+    private fun overlapRatio(incoming: Set<String>, existing: Set<String>): Double {
+        if (incoming.isEmpty() || existing.isEmpty()) return 0.0
+        var matches = 0
+        for (text in incoming) {
+            if (text in existing) matches++
+        }
+        return matches.toDouble() / incoming.size.toDouble()
+    }
+
+    internal fun isSameLanguage(sourceLanguage: String, targetLanguage: String): Boolean {
+        val src = sourceLanguage.trim().lowercase(Locale.ROOT).replace('_', '-')
+        val dst = targetLanguage.trim().lowercase(Locale.ROOT).replace('_', '-')
+        if (src.isEmpty() || src == "auto" || dst.isEmpty()) return false
+        if (src == dst) return true
+
+        val srcPrimary = src.substringBefore('-')
+        val dstPrimary = dst.substringBefore('-')
+        if (srcPrimary != dstPrimary) return false
+
+        // Distinguish Simplified vs Traditional Chinese if both specify script/region.
+        if (srcPrimary == "zh") {
+            val srcIsHant = src.contains("hant") || src.endsWith("-tw") || src.endsWith("-hk") || src.endsWith("-mo")
+            val srcIsHans = src.contains("hans") || src.endsWith("-cn") || src.endsWith("-sg")
+            val dstIsHant = dst.contains("hant") || dst.endsWith("-tw") || dst.endsWith("-hk") || dst.endsWith("-mo")
+            val dstIsHans = dst.contains("hans") || dst.endsWith("-cn") || dst.endsWith("-sg")
+            if ((srcIsHant && dstIsHans) || (srcIsHans && dstIsHant)) {
+                return false
+            }
+        }
+        return true
+    }
+}

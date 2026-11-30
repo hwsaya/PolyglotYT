@@ -10,6 +10,7 @@ import android.widget.ImageView
 import android.widget.RelativeLayout
 import android.widget.Toast
 import icu.nullptr.polyglot.R
+import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.util.findAndHookAfter
 import icu.nullptr.polyglot.util.logD
@@ -95,6 +96,7 @@ object PlayerControlsHook : BaseHook {
         button.setImageDrawable(module.res.getDrawable(R.drawable.outline_translate_24, null))
         button.setOnClickListener {
             module.config.enabled = !module.config.enabled
+            TranslationScheduler.onEnabledChanged(module.config.enabled)
             syncTranslateButtonState(subtitleButton, button)
             Toast.makeText(context, translateContentDescription(), Toast.LENGTH_SHORT).show()
             logD(name, "Player translate button changed: enabled=${module.config.enabled}")

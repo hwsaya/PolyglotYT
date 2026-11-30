@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="openai_translation_mode">Translation mode</string>
+    <string name="translation_mode_batch_context">Batch context (recommended)</string>
+    <string name="translation_mode_single_line">Single-line (compatibility)</string>
+    <string name="probe_lines">Initial probe lines</string>
+    <string name="probe_lines_off">Off (wait for debounce)</string>
+    <string name="debounce_delay">Batch start debounce</string>
+    <string name="debounce_off">Off (immediate)</string>
+    <string name="batch_size">Lines per batch</string>
+    <string name="prefetch_chunks">Prefetch chunks ahead</string>
+    <string name="prefetch_off">Off (current chunk only)</string>
+    <string name="lines_count">%1$d lines</string>
+    <string name="lines_count_recommended">%1$d lines (recommended)</string>
+    <string name="seconds_int">%1$ds</string>
+    <string name="seconds_decimal">%1$ss</string>
+    <string name="seconds_recommended">%1$ds (recommended)</string>
+    <string name="chunks_count">%1$d chunks</string>
+    <string name="chunks_count_recommended">%1$d chunk (recommended)</string>
+    <string name="openai_thinking">Thinking mode</string>
+    <string name="thinking_default">Default (send nothing extra)</string>
+    <string name="thinking_off">Off</string>
+    <string name="thinking_on">On</string>
+    <string name="openai_thinking_off_params">Extra request parameters when thinking is off (JSON)</string>
+    <string name="openai_thinking_on_params">Extra request parameters when thinking is on (JSON)</string>
+    <string name="openai_system_prompt">System prompt (empty = default)</string>
+    <string name="openai_user_prompt">Single-line prompt: {{to}} {{origin}} {{context}} (empty = default)</string>
+    <string name="openai_batch_prompt">Batch prompt: {{to}} (empty = default)</string>
+    <string name="prompt_default">Default</string>
+    <string name="json_invalid">Invalid JSON, ignored</string>
+    <string name="local_cache_enabled">Local translation cache</string>
+    <string name="clear_local_cache">Clear translation cache</string>
+    <string name="local_cache_empty">Empty</string>
+    <string name="local_cache_stats">%1$d cached entries (%2$s)</string>
+    <string name="clear_local_cache_done">Cleared %1$d cached translations</string>
+</resources>

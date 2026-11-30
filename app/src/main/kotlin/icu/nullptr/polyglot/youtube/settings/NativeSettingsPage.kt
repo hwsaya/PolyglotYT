@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
@@ -16,6 +17,7 @@ import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.ConnectivityTestResult
 import icu.nullptr.polyglot.translate.ConnectivityTester
+import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logW
 import java.util.ArrayDeque
@@ -139,7 +141,11 @@ internal class NativeSettingsPage(
                 checked = node.checked(),
                 onChanged = { checked ->
                     node.onChanged(checked)
-                    refreshSummaries()
+                    if (node.rebuildsScreen) {
+                        rebuildRootScreen()
+                    } else {
+                        refreshSummaries()
+                    }
                 },
             )
             is SelectionSettingsNode -> adapter.createPreference(
@@ -208,7 +214,15 @@ internal class NativeSettingsPage(
         val dialogContext = dialogContext()
         val input = EditText(dialogContext).apply {
             inputType = node.inputType
-            setSingleLine(true)
+            if (node.multiLine) {
+                setSingleLine(false)
+                minLines = 6
+                maxLines = 14
+                gravity = Gravity.TOP or Gravity.START
+                isVerticalScrollBarEnabled = true
+            } else {
+                setSingleLine(true)
+            }
             setText(node.value())
             setSelection(text?.length ?: 0)
         }
@@ -243,7 +257,18 @@ internal class NativeSettingsPage(
     private fun handleSettingsAction(action: SettingsAction) {
         when (action) {
             SettingsAction.TestConnectivity -> testConnectivity()
+            SettingsAction.ClearCache -> clearLocalCache()
         }
+    }
+
+    private fun clearLocalCache() {
+        val cleared = TranslationCache.clear()
+        Toast.makeText(
+            dialogContext(),
+            module.res.getString(R.string.clear_local_cache_done, cleared),
+            Toast.LENGTH_SHORT,
+        ).show()
+        rebuildRootScreen()
     }
 
     private fun testConnectivity() {

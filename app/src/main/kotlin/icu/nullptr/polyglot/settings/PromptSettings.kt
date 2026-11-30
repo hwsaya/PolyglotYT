@@ -1,0 +1,108 @@
+package icu.nullptr.polyglot.settings
+
+import com.google.gson.JsonParser
+import icu.nullptr.polyglot.R
+import icu.nullptr.polyglot.core.ConfigManager
+import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.translate.TranslationCache
+import java.util.Locale
+
+/** Built-in compact prompts and formatting helpers for OpenAI-compatible translation. */
+object PromptDefaults {
+    const val SYSTEM = "You are a professional subtitle translator."
+
+    /** Single-line prompt. Placeholders: {{to}} {{origin}} {{context}} */
+    const val USER = "Translate this subtitle into {{to}}. Keep it concise and natural. " +
+        "If translation is unnecessary, return the original text. Output ONLY the translation:\n\n{{origin}}"
+
+    /**
+     * Compact batch prompt. Placeholder: {{to}}.
+     * The JSON reply format rules and numbered lines are appended by the module.
+     */
+    const val BATCH = "Translate the numbered subtitle lines into {{to}}. " +
+        "Use neighbouring lines to resolve pronouns and terminology, keep each line concise and natural, " +
+        "and return unchanged if no translation is needed."
+}
+
+object PromptSettings {
+    fun promptSummary(value: String): String {
+        if (value.isBlank()) return module.res.getString(R.string.prompt_default)
+        return value.replace(Regex("\\s+"), " ").trim().take(60)
+    }
+
+    fun paramsSummary(raw: String): String {
+        if (raw.isBlank()) return module.res.getString(R.string.not_set)
+        val valid = runCatching { JsonParser.parseString(raw).isJsonObject }.getOrDefault(false)
+        return if (valid) raw.trim() else module.res.getString(R.string.json_invalid)
+    }
+
+    fun cacheStatsSummary(): String {
+        val stats = TranslationCache.stats()
+        if (stats.entryCount <= 0L) {
+            return module.res.getString(R.string.local_cache_empty)
+        }
+        val sizeText = formatBytes(stats.sizeBytes)
+        return module.res.getString(R.string.local_cache_stats, stats.entryCount, sizeText)
+    }
+
+    fun translationModeOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption(
+                ConfigManager.TRANSLATION_MODE_BATCH_CONTEXT,
+                module.res.getString(R.string.translation_mode_batch_context),
+            ),
+            SettingsOption(
+                ConfigManager.TRANSLATION_MODE_SINGLE_LINE,
+                module.res.getString(R.string.translation_mode_single_line),
+            ),
+        )
+
+    fun probeLinesOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption("0", module.res.getString(R.string.probe_lines_off)),
+            SettingsOption("1", module.res.getString(R.string.lines_count, 1)),
+            SettingsOption("3", module.res.getString(R.string.lines_count_recommended, 3)),
+            SettingsOption("5", module.res.getString(R.string.lines_count, 5)),
+        )
+
+    fun debounceMsOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption("0", module.res.getString(R.string.debounce_off)),
+            SettingsOption("1500", module.res.getString(R.string.seconds_decimal, "1.5")),
+            SettingsOption("3000", module.res.getString(R.string.seconds_recommended, 3)),
+            SettingsOption("5000", module.res.getString(R.string.seconds_int, 5)),
+        )
+
+    fun batchSizeOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption("10", module.res.getString(R.string.lines_count, 10)),
+            SettingsOption("15", module.res.getString(R.string.lines_count_recommended, 15)),
+            SettingsOption("20", module.res.getString(R.string.lines_count, 20)),
+            SettingsOption("30", module.res.getString(R.string.lines_count, 30)),
+        )
+
+    fun prefetchChunksOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption("0", module.res.getString(R.string.prefetch_off)),
+            SettingsOption("1", module.res.getString(R.string.chunks_count_recommended, 1)),
+            SettingsOption("2", module.res.getString(R.string.chunks_count, 2)),
+            SettingsOption("3", module.res.getString(R.string.chunks_count, 3)),
+        )
+
+    fun thinkingOptions(): List<SettingsOption> =
+        listOf(
+            SettingsOption(ConfigManager.THINKING_DEFAULT, module.res.getString(R.string.thinking_default)),
+            SettingsOption(ConfigManager.THINKING_OFF, module.res.getString(R.string.thinking_off)),
+            SettingsOption(ConfigManager.THINKING_ON, module.res.getString(R.string.thinking_on)),
+        )
+
+    fun labelFor(options: List<SettingsOption>, value: String): String =
+        options.firstOrNull { it.value == value }?.label ?: value
+
+    private fun formatBytes(bytes: Long): String =
+        when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        }
+}
