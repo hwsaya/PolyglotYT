@@ -3,6 +3,7 @@ package icu.nullptr.polyglot.captions
 import icu.nullptr.polyglot.util.logD
 import java.lang.reflect.Field
 import java.lang.reflect.Modifier
+import java.net.URLDecoder
 import java.util.Locale
 
 object CaptionLanguageState {
@@ -10,37 +11,98 @@ object CaptionLanguageState {
     private const val AUTO_LANGUAGE = "auto"
     private const val DISABLE_CAPTIONS_OPTION = "DISABLE_CAPTIONS_OPTION"
     private const val AUTO_TRANSLATE_CAPTIONS_OPTION = "AUTO_TRANSLATE_CAPTIONS_OPTION"
-
+    private const val MAX_DETECTION_ATTEMPTS = 3
     private val languagePattern = Regex("^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8}){0,3}$")
 
     @Volatile
-    private var sourceLanguage = AUTO_LANGUAGE
+    private var trackLanguage = AUTO_LANGUAGE
+
+    @Volatile
+    private var detectedLanguage: String? = null
+
+    @Volatile
+    private var detectionDone: Boolean = false
+
+    @Volatile
+    private var detectionAttempts: Int = 0
+
+    private var lastTrackIdentity: Int = 0
 
     data class TrackUpdate(
         val languageChanged: Boolean,
         val captionsDisabled: Boolean,
     )
 
-    fun currentSourceLanguage(): String =
-        sourceLanguage.ifBlank { AUTO_LANGUAGE }
+    fun currentSourceLanguage(): String {
+        val track = trackLanguage
+        if (track.isNotBlank() && track != AUTO_LANGUAGE) {
+            return track
+        }
+        val detected = detectedLanguage
+        if (!detected.isNullOrBlank()) {
+            return detected
+        }
+        return AUTO_LANGUAGE
+    }
+
+    fun isDetectionDone(): Boolean = detectionDone
+
+    fun setDetectedLanguage(code: String) {
+        val normalized = normalizeLanguageCode(code) ?: return
+        if (detectedLanguage != normalized) {
+            logD(TAG, "Detected subtitle language from text: $normalized")
+        }
+        detectedLanguage = normalized
+        detectionDone = true
+    }
+
+    fun recordDetectionMiss() {
+        val next = detectionAttempts + 1
+        detectionAttempts = next
+        if (next >= MAX_DETECTION_ATTEMPTS) {
+            detectionDone = true
+        }
+    }
+
+    fun resetDetected() {
+        detectedLanguage = null
+        detectionDone = false
+        detectionAttempts = 0
+    }
 
     fun inspectCaptionTrack(track: Any?, source: String): TrackUpdate {
-        val info = CaptionTrackInfo.from(track) ?: return TrackUpdate(languageChanged = false, captionsDisabled = false)
-        if (info.isDisableOption) {
+        val info = CaptionTrackInfo.from(track)
+        if (info != null && info.isDisableOption) {
             logD(TAG, "Detected YouTube captions disabled from $source")
             return TrackUpdate(languageChanged = false, captionsDisabled = true)
         }
-        if (info.isPseudoOption) {
+        if (info != null && info.isPseudoOption) {
             return TrackUpdate(languageChanged = false, captionsDisabled = false)
         }
-
-        val language = info.languageCode ?: return TrackUpdate(languageChanged = false, captionsDisabled = false)
-        val previous = sourceLanguage
+        val identity = if (track == null) 0 else System.identityHashCode(track)
+        val isNewTrack = identity != 0 && identity != lastTrackIdentity
+        if (isNewTrack) {
+            lastTrackIdentity = identity
+        }
+        val language = info?.languageCode
+        if (language == null) {
+            if (isNewTrack) {
+                val previous = trackLanguage
+                trackLanguage = AUTO_LANGUAGE
+                resetDetected()
+                if (previous != AUTO_LANGUAGE) {
+                    logD(TAG, "New caption track has no language metadata: $previous -> $AUTO_LANGUAGE from $source")
+                    return TrackUpdate(languageChanged = true, captionsDisabled = false)
+                }
+            }
+            return TrackUpdate(languageChanged = false, captionsDisabled = false)
+        }
+        val previous = trackLanguage
         if (previous == language) {
             return TrackUpdate(languageChanged = false, captionsDisabled = false)
         }
-
-        sourceLanguage = language
+        trackLanguage = language
+        resetDetected()
         logD(TAG, "Detected YouTube caption language: $previous -> $language from $source")
         return TrackUpdate(languageChanged = true, captionsDisabled = false)
     }
@@ -53,17 +115,15 @@ object CaptionLanguageState {
         companion object {
             fun from(track: Any?): CaptionTrackInfo? {
                 if (track == null) return null
-
                 val strings = track.instanceStringValues()
                 if (strings.isEmpty()) return null
-
                 val isDisableOption = strings.any { it == DISABLE_CAPTIONS_OPTION }
                 val isPseudoOption = isDisableOption || strings.any { it == AUTO_TRANSLATE_CAPTIONS_OPTION }
                 val directLanguage = strings.firstNotNullOfOrNull { normalizeLanguageCode(it) }
                 val vssLanguage = strings.firstNotNullOfOrNull { languageFromVssId(it) }
-
+                val urlLanguage = strings.firstNotNullOfOrNull { languageFromTimedTextUrl(it) }
                 return CaptionTrackInfo(
-                    languageCode = directLanguage ?: vssLanguage,
+                    languageCode = directLanguage ?: vssLanguage ?: urlLanguage,
                     isDisableOption = isDisableOption,
                     isPseudoOption = isPseudoOption,
                 )
@@ -95,7 +155,7 @@ object CaptionLanguageState {
             get(instance) as? String
         }.getOrNull()
 
-    private fun normalizeLanguageCode(value: String): String? {
+    internal fun normalizeLanguageCode(value: String): String? {
         val trimmed = value.trim()
         if (trimmed == DISABLE_CAPTIONS_OPTION || trimmed == AUTO_TRANSLATE_CAPTIONS_OPTION) {
             return null
@@ -103,12 +163,10 @@ object CaptionLanguageState {
         if (trimmed.length > 24 || !languagePattern.matches(trimmed)) {
             return null
         }
-
         val parts = trimmed.replace('_', '-')
             .split('-')
             .filter { it.isNotBlank() }
         if (parts.isEmpty()) return null
-
         val primary = when (parts.first().lowercase(Locale.ROOT)) {
             "iw" -> "he"
             "in" -> "id"
@@ -116,11 +174,9 @@ object CaptionLanguageState {
             else -> parts.first().lowercase(Locale.ROOT)
         }
         if (primary == "und" || primary == "asr") return null
-
         if (primary == "zh") {
             return normalizeChinese(parts)
         }
-
         val normalized = buildList {
             add(primary)
             parts.drop(1).forEach { add(normalizeLanguageSubtag(it)) }
@@ -133,10 +189,8 @@ object CaptionLanguageState {
         return when {
             lowered.contains("hant") || lowered.endsWith("-tw") ||
                 lowered.endsWith("-hk") || lowered.endsWith("-mo") -> "zh-Hant"
-
             lowered.contains("hans") || lowered.endsWith("-cn") ||
                 lowered.endsWith("-sg") -> "zh-Hans"
-
             else -> "zh"
         }
     }
@@ -151,7 +205,6 @@ object CaptionLanguageState {
     private fun languageFromVssId(value: String): String? {
         val trimmed = value.trim()
         if (trimmed.isEmpty() || trimmed == "-") return null
-
         val candidate = when {
             trimmed.startsWith("a.") -> trimmed.substringAfter("a.")
             trimmed.startsWith(".") -> trimmed.substringAfter(".")
@@ -159,6 +212,29 @@ object CaptionLanguageState {
             trimmed.startsWith("t") && "." in trimmed -> trimmed.substringAfterLast(".")
             else -> return null
         }
+        return normalizeLanguageCode(candidate)
+    }
+
+    private fun languageFromTimedTextUrl(value: String): String? {
+        if (!value.contains("timedtext", ignoreCase = true)) return null
+        val query = value.substringAfter('?', missingDelimiterValue = "")
+        if (query.isEmpty()) return null
+        var tlang: String? = null
+        var lang: String? = null
+        for (pair in query.split('&')) {
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx <= 0 || eqIdx >= pair.lastIndex) continue
+            val key = pair.substring(0, eqIdx).lowercase(Locale.ROOT)
+            if (key != "tlang" && key != "lang") continue
+            val rawVal = pair.substring(eqIdx + 1)
+            val decoded = runCatching { URLDecoder.decode(rawVal, Charsets.UTF_8.name()) }.getOrDefault(rawVal)
+            if (key == "tlang" && decoded.isNotBlank()) {
+                tlang = decoded
+            } else if (key == "lang" && decoded.isNotBlank()) {
+                lang = decoded
+            }
+        }
+        val candidate = tlang ?: lang ?: return null
         return normalizeLanguageCode(candidate)
     }
 }

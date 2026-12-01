@@ -2,12 +2,14 @@ package icu.nullptr.polyglot.youtube.settings
 
 import android.text.InputType
 import icu.nullptr.polyglot.R
+import icu.nullptr.polyglot.captions.CaptionLanguageState
 import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.settings.SettingsOptions
 import icu.nullptr.polyglot.translate.TranslationCache
+import icu.nullptr.polyglot.util.DegradeNotifier
 import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.HookStatus
 
@@ -17,11 +19,10 @@ import icu.nullptr.polyglot.util.HookStatus
 internal object CustomSettingsNodes {
     private const val MULTILINE_INPUT_TYPE =
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-
     private const val DECIMAL_INPUT_TYPE =
         InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-
     private const val INTEGER_INPUT_TYPE = InputType.TYPE_CLASS_NUMBER
+    private val skipLanguagesSplitRegex = Regex("[,;，、\\s]+")
 
     private fun isOpenAi(): Boolean =
         module.config.provider == ConfigManager.PROVIDER_OPENAI
@@ -214,6 +215,36 @@ internal object CustomSettingsNodes {
                     onSelected = {
                         module.config.targetLanguage = it
                         TranslationScheduler.onConfigChanged()
+                    },
+                ),
+                TextSettingsNode(
+                    key = "$ENTRY_KEY.skip_languages",
+                    title = module.res.getString(R.string.skip_languages),
+                    icon = SettingsIcon.Language,
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+                    value = { module.config.skipLanguages },
+                    summary = {
+                        module.config.skipLanguages.ifBlank {
+                            module.res.getString(R.string.skip_languages_empty)
+                        }
+                    },
+                    onSubmitted = { raw ->
+                        val valid = LinkedHashSet<String>()
+                        val invalid = ArrayList<String>()
+                        for (token in raw.split(skipLanguagesSplitRegex)) {
+                            val trimmed = token.trim()
+                            if (trimmed.isEmpty()) continue
+                            val normalized = CaptionLanguageState.normalizeLanguageCode(trimmed)
+                            if (normalized != null) {
+                                valid.add(normalized)
+                            } else {
+                                invalid.add(trimmed)
+                            }
+                        }
+                        module.config.skipLanguages = valid.joinToString(", ")
+                        if (invalid.isNotEmpty()) {
+                            DegradeNotifier.notifyInvalidLanguageCodes(invalid.joinToString(", "))
+                        }
                     },
                 ),
                 SelectionSettingsNode(

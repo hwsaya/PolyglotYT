@@ -11,7 +11,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Rate-limited Toast notifier for runtime feature degradations
- * (batch fallback, network cooldown, missing API key, daily token budget reached).
+ * (batch fallback, network cooldown, missing API key, daily token budget reached)
+ * and immediate user-action validation notices.
  */
 object DegradeNotifier {
     private const val TAG = "DegradeNotifier"
@@ -58,18 +59,28 @@ object DegradeNotifier {
         showRateLimited("daily_budget", message)
     }
 
-    private fun showRateLimited(type: String, message: String) {
-        val now = System.currentTimeMillis()
-        val prev = lastShownByType[type] ?: 0L
-        if (now - prev < COOLDOWN_MS) return
-        lastShownByType[type] = now
+    fun notifyInvalidLanguageCodes(dropped: String) {
+        val message = runCatching {
+            module.res.getString(R.string.skip_languages_invalid_dropped, dropped)
+        }.getOrNull() ?: return
+        showImmediate(message)
+    }
 
-        logW(TAG, message)
+    private fun showImmediate(message: String) {
         val ctx = appContext ?: return
         mainHandler.post {
             runCatching {
                 Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun showRateLimited(type: String, message: String) {
+        val now = System.currentTimeMillis()
+        val prev = lastShownByType[type] ?: 0L
+        if (now - prev < COOLDOWN_MS) return
+        lastShownByType[type] = now
+        logW(TAG, message)
+        showImmediate(message)
     }
 }

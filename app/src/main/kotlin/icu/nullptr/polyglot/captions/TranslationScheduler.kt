@@ -22,6 +22,7 @@ import kotlin.math.abs
  */
 object TranslationScheduler {
     private const val TAG = "TranslationScheduler"
+    private const val AUTO_LANGUAGE = "auto"
     private const val SAME_VIDEO_OVERLAP_THRESHOLD = 0.70
     private const val EARLY_UNLOCK_MIN_ELAPSED_MS = 1_500L
     private const val CONTEXT_LINES_BEFORE = 2
@@ -35,6 +36,16 @@ object TranslationScheduler {
     private const val SEEK_BURST_MIN_DISTINCT_CUES = 4
     private const val SEEK_SETTLE_DELAY_MS = 600L
     private const val SEEK_NORMAL_ADVANCE_MAX_MS = 5_000L
+    private const val MIN_DETECTION_SAMPLE_CHARS = 8
+    private const val MAX_DETECTION_SAMPLE_CHARS = 500
+    private const val DETECTION_LOOKAHEAD_CUES = 5
+    private const val POST_DETECT_MIN_LENGTH = 10
+    private const val POST_DETECT_JACCARD_THRESHOLD = 0.8
+    private const val POST_DETECT_REQUIRED_HITS = 2
+
+    private val skipLanguagesSplitRegex = Regex("[,;，、\\s]+")
+    private val stripPunctAndSpaceRegex = Regex("[\\p{P}\\p{S}\\s]+")
+    private val wordSplitRegex = Regex("[\\p{P}\\p{S}\\s]+")
 
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -66,6 +77,7 @@ object TranslationScheduler {
     private var pendingSeekCueIndex: Int = -1
     private var seekSettleRunnable: Runnable? = null
     private val recentRenderEvents = ArrayDeque<Pair<Long, Int>>()
+    private var sameLanguageHitCount: Int = 0
 
     @Volatile
     private var isInBackground: Boolean = false
@@ -138,8 +150,15 @@ object TranslationScheduler {
         onTranslated: (original: String, source: String) -> Unit,
     ): Int {
         if (cues.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return 0
+        if (CaptionLanguageState.currentSourceLanguage() == AUTO_LANGUAGE &&
+            !CaptionLanguageState.isDetectionDone()
+        ) {
+            val sampleTexts = cues.map { it.normalizedText() }
+            tryDetectLanguageFromSamples(sampleTexts)
+        }
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
         if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return 0
+        if (isSkippedLanguage(sourceLanguage, module.config.skipLanguages)) return 0
         val toTranslate: List<CaptionCue>
         val generation: Long
         val newCueCount: Int
@@ -195,8 +214,15 @@ object TranslationScheduler {
         onTranslated: (original: String, source: String) -> Unit,
     ) {
         if (normalizedText.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return
+        if (CaptionLanguageState.currentSourceLanguage() == AUTO_LANGUAGE &&
+            !CaptionLanguageState.isDetectionDone()
+        ) {
+            val sampleTexts = collectTimelineSampleTexts(normalizedText)
+            tryDetectLanguageFromSamples(sampleTexts)
+        }
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
         if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return
+        if (isSkippedLanguage(sourceLanguage, module.config.skipLanguages)) return
         var probeSlice: List<CaptionCue>? = null
         var probeBefore: List<String> = emptyList()
         var probeAfter: List<String> = emptyList()
@@ -379,6 +405,91 @@ object TranslationScheduler {
         }
     }
 
+    private fun collectTimelineSampleTexts(normalizedText: String): List<String> {
+        val result = ArrayList<String>(DETECTION_LOOKAHEAD_CUES + 1)
+        result.add(normalizedText)
+        synchronized(lock) {
+            if (timelineCues.isEmpty()) return result
+            val cueIndex = findCueIndexLocked(normalizedText, playbackMs)
+            if (cueIndex < 0) return result
+            val endExclusive = minOf(cueIndex + 1 + DETECTION_LOOKAHEAD_CUES, timelineCues.size)
+            for (idx in (cueIndex + 1) until endExclusive) {
+                result.add(timelineCues[idx].normalizedText())
+            }
+        }
+        return result
+    }
+
+    private fun tryDetectLanguageFromSamples(candidates: List<String>) {
+        val sampleBuilder = StringBuilder()
+        for (line in candidates) {
+            if (SubtitleFilter.shouldSkip(line)) continue
+            if (sampleBuilder.isNotEmpty()) sampleBuilder.append(' ')
+            sampleBuilder.append(line)
+            if (sampleBuilder.length >= MAX_DETECTION_SAMPLE_CHARS) break
+        }
+        val sample = sampleBuilder.toString().take(MAX_DETECTION_SAMPLE_CHARS)
+        val nonWhitespaceChars = sample.count { !it.isWhitespace() }
+        if (nonWhitespaceChars < MIN_DETECTION_SAMPLE_CHARS) {
+            return
+        }
+        val detected = LanguageDetector.detectFromText(sample)
+        if (detected != null) {
+            CaptionLanguageState.setDetectedLanguage(detected)
+        } else {
+            CaptionLanguageState.recordDetectionMiss()
+        }
+    }
+
+    private fun checkSameLanguageResult(original: String, translated: String, source: String) {
+        val origLang = LanguageDetector.detectFromText(original)
+        val transLang = LanguageDetector.detectFromText(translated)
+        val candidateLang = when {
+            origLang != null && transLang != null && isSameLanguage(origLang, transLang) -> origLang
+            original.trim().length >= POST_DETECT_MIN_LENGTH && isNearlyIdenticalText(original, translated) ->
+                module.config.targetLanguage
+            else -> null
+        } ?: return
+
+        var shouldLock = false
+        synchronized(lock) {
+            if (CaptionLanguageState.currentSourceLanguage() != AUTO_LANGUAGE) return
+            sameLanguageHitCount++
+            if (sameLanguageHitCount >= POST_DETECT_REQUIRED_HITS) {
+                shouldLock = true
+            }
+        }
+        if (shouldLock) {
+            CaptionLanguageState.setDetectedLanguage(candidateLang)
+            logD(
+                TAG,
+                "Post-translation fallback detected same language ($candidateLang) from $source " +
+                    "after $POST_DETECT_REQUIRED_HITS hits",
+            )
+        }
+    }
+
+    private fun isNearlyIdenticalText(original: String, translated: String): Boolean {
+        val normOrig = original.lowercase(Locale.ROOT).replace(stripPunctAndSpaceRegex, "")
+        val normTrans = translated.lowercase(Locale.ROOT).replace(stripPunctAndSpaceRegex, "")
+        if (normOrig.isEmpty() || normTrans.isEmpty()) return false
+        if (normOrig == normTrans) return true
+        val origWords = original.lowercase(Locale.ROOT)
+            .split(wordSplitRegex)
+            .filterTo(HashSet()) { it.isNotEmpty() }
+        val transWords = translated.lowercase(Locale.ROOT)
+            .split(wordSplitRegex)
+            .filterTo(HashSet()) { it.isNotEmpty() }
+        if (origWords.isEmpty() || transWords.isEmpty()) return false
+        var intersection = 0
+        for (w in origWords) {
+            if (w in transWords) intersection++
+        }
+        val union = origWords.size + transWords.size - intersection
+        if (union <= 0) return false
+        return intersection.toDouble() / union.toDouble() >= POST_DETECT_JACCARD_THRESHOLD
+    }
+
     private fun scheduleSeekSettleLocked(generation: Long) {
         cancelSeekSettleLocked()
         val runnable = Runnable {
@@ -517,6 +628,8 @@ object TranslationScheduler {
         clearSeekTrackingLocked()
         activeWindowStartChunk = -1
         activeWindowEndChunk = -1
+        sameLanguageHitCount = 0
+        CaptionLanguageState.resetDetected()
         sessionGeneration++
         TranslationManager.cancelAll(sessionGeneration)
         timelineCues = emptyList()
@@ -664,6 +777,9 @@ object TranslationScheduler {
         val onItemTranslated: (String, String) -> Unit = { original, translated ->
             val active = synchronized(lock) { generation == sessionGeneration }
             if (active) {
+                if (CaptionLanguageState.currentSourceLanguage() == AUTO_LANGUAGE) {
+                    checkSameLanguageResult(original, translated, source)
+                }
                 session.putTranslation(original, translated)
                 refreshCallback?.invoke(original, source)
             }
@@ -801,7 +917,7 @@ object TranslationScheduler {
     internal fun isSameLanguage(sourceLanguage: String, targetLanguage: String): Boolean {
         val src = sourceLanguage.trim().lowercase(Locale.ROOT).replace('_', '-')
         val dst = targetLanguage.trim().lowercase(Locale.ROOT).replace('_', '-')
-        if (src.isEmpty() || src == "auto" || dst.isEmpty()) return false
+        if (src.isEmpty() || src == AUTO_LANGUAGE || dst.isEmpty()) return false
         if (src == dst) return true
         val srcPrimary = src.substringBefore('-')
         val dstPrimary = dst.substringBefore('-')
@@ -816,5 +932,24 @@ object TranslationScheduler {
             }
         }
         return true
+    }
+
+    internal fun isSkippedLanguage(sourceLanguage: String, skipLanguages: String): Boolean {
+        if (skipLanguages.isBlank()) return false
+        val trimmedSource = sourceLanguage.trim()
+        if (trimmedSource.isEmpty() || trimmedSource.equals(AUTO_LANGUAGE, ignoreCase = true)) return false
+        val normalizedSource = CaptionLanguageState.normalizeLanguageCode(trimmedSource) ?: return false
+        val sourcePrimary = normalizedSource.substringBefore('-')
+        for (rawToken in skipLanguages.split(skipLanguagesSplitRegex)) {
+            if (rawToken.isBlank()) continue
+            val entry = CaptionLanguageState.normalizeLanguageCode(rawToken) ?: continue
+            if (entry.equals(normalizedSource, ignoreCase = true)) {
+                return true
+            }
+            if ('-' !in entry && entry.equals(sourcePrimary, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
     }
 }

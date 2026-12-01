@@ -49,7 +49,6 @@ object ConfigTransfer {
         val result = MutableList<OpenAiPreset?>(PRESET_SLOT_COUNT) { null }
         val raw = module.config.openAiPresetsJson
         if (raw.isBlank()) return result
-
         runCatching {
             val array = JsonParser.parseString(raw).asJsonArray
             for (el in array) {
@@ -153,6 +152,7 @@ object ConfigTransfer {
             addProperty("enabled", cfg.enabled)
             addProperty("provider", cfg.provider)
             addProperty("targetLanguage", cfg.targetLanguage)
+            addProperty("skipLanguages", cfg.skipLanguages)
             addProperty("subtitleMode", cfg.subtitleMode)
             addProperty("bilingualStyleEnabled", cfg.bilingualStyleEnabled)
             addProperty("requestTimeoutMs", cfg.requestTimeoutMs)
@@ -219,11 +219,9 @@ object ConfigTransfer {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             clipboard?.setPrimaryClip(ClipData.newPlainText("PolyglotYT Config", json))
         }
-
         val suffix = if (includeSecrets) "_full" else ""
         val fileName = "PolyglotYT_config_${fileTimeFormat.get()?.format(Date()) ?: System.currentTimeMillis()}$suffix.json"
         val bytes = json.toByteArray(Charsets.UTF_8)
-
         return runCatching {
             val savedPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = context.contentResolver
@@ -272,10 +270,10 @@ object ConfigTransfer {
             val root = JsonParser.parseString(raw.trim()).asJsonObject
             val cfg = module.config
             var applied = 0
-
             root.optBoolOrNull("enabled")?.let { cfg.enabled = it; applied++ }
             root.optStringOrNull("provider")?.let { cfg.provider = it; applied++ }
             root.optStringOrNull("targetLanguage")?.let { cfg.targetLanguage = it; applied++ }
+            root.optStringOrNull("skipLanguages")?.let { cfg.skipLanguages = it; applied++ }
             root.optStringOrNull("subtitleMode")?.let { cfg.subtitleMode = it; applied++ }
             root.optBoolOrNull("bilingualStyleEnabled")?.let { cfg.bilingualStyleEnabled = it; applied++ }
             root.optIntOrNull("requestTimeoutMs")?.let { cfg.requestTimeoutMs = it; applied++ }
@@ -307,7 +305,6 @@ object ConfigTransfer {
                 cfg.openAiPresetsJson = mergeImportedPresets(incomingPresets).toString()
                 applied++
             }
-
             require(applied > 0) { "No valid configuration fields found" }
             TranslationScheduler.onConfigChanged()
             logI(TAG, "Imported $applied configuration field(s)")

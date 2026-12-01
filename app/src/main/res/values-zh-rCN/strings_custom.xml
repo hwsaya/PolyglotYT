@@ -30,6 +30,9 @@
     <string name="preset_applied_toast">已切换预设：%1$s</string>
     <string name="preset_saved_toast">已保存到预设槽位 %1$d</string>
     <string name="preset_cleared_toast">已清空预设槽位 %1$d</string>
+    <string name="skip_languages">不翻译的语言</string>
+    <string name="skip_languages_empty">未设置（示例：en, ja, zh-Hant）</string>
+    <string name="skip_languages_invalid_dropped">已忽略无效语言代码：%1$s</string>
     <string name="openai_translation_mode">翻译模式</string>
     <string name="translation_mode_batch_context">批量上下文（推荐，更省 Token）</string>
     <string name="translation_mode_single_line">逐句兼容（无上下文）</string>
