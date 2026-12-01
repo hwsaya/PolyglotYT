@@ -20,6 +20,7 @@ import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.HookStatus
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -38,7 +39,6 @@ internal class SettingsDialogs(
     fun openSelectionDialog(node: SelectionSettingsNode) {
         val labels = node.options.map { it.label as CharSequence }.toTypedArray()
         val checkedIndex = node.options.indexOfFirst { it.value == node.selectedValue() }
-
         AlertDialog.Builder(dialogContext())
             .setTitle(node.title)
             .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
@@ -72,7 +72,6 @@ internal class SettingsDialogs(
             setSelection(text?.length ?: 0)
         }
         val container = wrapInputInContainer(dialogContext, input)
-
         val dialog = AlertDialog.Builder(dialogContext)
             .setTitle(node.title)
             .setView(container)
@@ -82,7 +81,6 @@ internal class SettingsDialogs(
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-
         input.requestFocus()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
     }
@@ -124,7 +122,6 @@ internal class SettingsDialogs(
                 )
             }
         }
-
         AlertDialog.Builder(dialogContext())
             .setTitle(module.res.getString(R.string.openai_presets_title))
             .setItems(items) { _, slot ->
@@ -144,7 +141,6 @@ internal class SettingsDialogs(
                 add(module.res.getString(R.string.preset_action_clear))
             }
         }
-
         AlertDialog.Builder(dialogContext())
             .setTitle(module.res.getString(R.string.preset_slot_title, slot + 1))
             .setItems(actions.toTypedArray()) { _, which ->
@@ -188,7 +184,6 @@ internal class SettingsDialogs(
             setText(defaultName)
             setSelection(text?.length ?: 0)
         }
-
         val dialog = AlertDialog.Builder(dialogContext)
             .setTitle(module.res.getString(R.string.preset_name_prompt, slot + 1))
             .setView(wrapInputInContainer(dialogContext, input))
@@ -204,7 +199,6 @@ internal class SettingsDialogs(
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-
         input.requestFocus()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
     }
@@ -275,7 +269,6 @@ internal class SettingsDialogs(
                 setSelection(prefill.length)
             }
         }
-
         val dialog = AlertDialog.Builder(dialogContext)
             .setTitle(module.res.getString(R.string.import_config_title))
             .setView(wrapInputInContainer(dialogContext, input))
@@ -301,19 +294,41 @@ internal class SettingsDialogs(
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-
         input.requestFocus()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
     }
 
     private fun clearLocalCache() {
-        val cleared = TranslationCache.clear()
-        Toast.makeText(
-            dialogContext(),
-            module.res.getString(R.string.clear_local_cache_done, cleared),
-            Toast.LENGTH_SHORT,
-        ).show()
-        onSyncScreen()
+        val stats = TranslationCache.stats()
+        if (stats.entryCount <= 0L) {
+            Toast.makeText(
+                dialogContext(),
+                module.res.getString(R.string.local_cache_empty),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        val sizeText = formatBytes(stats.sizeBytes)
+        AlertDialog.Builder(dialogContext())
+            .setTitle(module.res.getString(R.string.clear_local_cache))
+            .setMessage(
+                module.res.getString(
+                    R.string.clear_local_cache_confirm_message,
+                    stats.entryCount,
+                    sizeText,
+                ),
+            )
+            .setPositiveButton(module.res.getString(R.string.confirm_clear_action)) { _, _ ->
+                val cleared = TranslationCache.clear()
+                Toast.makeText(
+                    dialogContext(),
+                    module.res.getString(R.string.clear_local_cache_done, cleared),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                onSyncScreen()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun showTokenUsageDialog() {
@@ -322,6 +337,16 @@ internal class SettingsDialogs(
             .setMessage(PromptSettings.tokenUsageDetailMessage())
             .setPositiveButton(android.R.string.ok, null)
             .setNeutralButton(module.res.getString(R.string.token_usage_reset)) { _, _ ->
+                confirmResetTokenUsage()
+            }
+            .show()
+    }
+
+    private fun confirmResetTokenUsage() {
+        AlertDialog.Builder(dialogContext())
+            .setTitle(module.res.getString(R.string.token_usage_reset))
+            .setMessage(module.res.getString(R.string.token_usage_reset_confirm_message))
+            .setPositiveButton(module.res.getString(R.string.token_usage_reset)) { _, _ ->
                 TokenUsageTracker.reset()
                 Toast.makeText(
                     dialogContext(),
@@ -330,6 +355,7 @@ internal class SettingsDialogs(
                 ).show()
                 onRefreshSummaries()
             }
+            .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
@@ -360,13 +386,30 @@ internal class SettingsDialogs(
     }
 
     private fun clearDebugLog() {
-        FileLogger.clear()
-        Toast.makeText(
-            dialogContext(),
-            module.res.getString(R.string.clear_debug_log_done),
-            Toast.LENGTH_SHORT,
-        ).show()
-        onSyncScreen()
+        val stats = FileLogger.stats()
+        if (!stats.exists) {
+            Toast.makeText(
+                dialogContext(),
+                module.res.getString(R.string.debug_log_empty),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        val sizeText = formatBytes(stats.sizeBytes)
+        AlertDialog.Builder(dialogContext())
+            .setTitle(module.res.getString(R.string.clear_debug_log))
+            .setMessage(module.res.getString(R.string.clear_debug_log_confirm_message, sizeText))
+            .setPositiveButton(module.res.getString(R.string.confirm_clear_action)) { _, _ ->
+                FileLogger.clear()
+                Toast.makeText(
+                    dialogContext(),
+                    module.res.getString(R.string.clear_debug_log_done),
+                    Toast.LENGTH_SHORT,
+                ).show()
+                onSyncScreen()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun testConnectivity() {
@@ -378,13 +421,11 @@ internal class SettingsDialogs(
             ).show()
             return
         }
-
         Toast.makeText(
             dialogContext(),
             module.res.getString(R.string.connectivity_test_running),
             Toast.LENGTH_SHORT,
         ).show()
-
         Thread(
             {
                 val result = ConnectivityTester.testCurrentProvider()
@@ -407,7 +448,6 @@ internal class SettingsDialogs(
             is ConnectivityTestResult.Failure ->
                 module.res.getString(R.string.connectivity_test_failed_title) to result.message.compactForDialog()
         }
-
         AlertDialog.Builder(dialogContext())
             .setTitle(title)
             .setMessage(message)
@@ -437,6 +477,13 @@ internal class SettingsDialogs(
                 if (text.length <= MAX_CONNECTIVITY_RESULT_LENGTH) text
                 else text.take(MAX_CONNECTIVITY_RESULT_LENGTH) + "..."
             }
+
+    private fun formatBytes(bytes: Long): String =
+        when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        }
 
     private fun dialogContext(): Context = dialogContextProvider()
 

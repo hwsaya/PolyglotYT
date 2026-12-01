@@ -8,6 +8,7 @@ import icu.nullptr.polyglot.translate.TranslationManager
 import icu.nullptr.polyglot.util.DegradeNotifier
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logV
+import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.math.abs
 
@@ -15,8 +16,9 @@ import kotlin.math.abs
  * Demand-driven sliding-window translation scheduler.
  *
  * Decouples all session lifecycle, new-video detection, cold-start probing,
- * debounce, prefetch windowing, failure cooldown, hot config reload, and cancellation logic
- * from YouTube hook code so upstream hook updates merge cleanly.
+ * debounce, seek settle protection, prefetch windowing, failure cooldown,
+ * hot config reload, and cancellation logic from YouTube hook code so upstream
+ * hook updates merge cleanly.
  */
 object TranslationScheduler {
     private const val TAG = "TranslationScheduler"
@@ -27,10 +29,15 @@ object TranslationScheduler {
     private const val BASE_COOLDOWN_MS = 8_000L
     private const val MAX_COOLDOWN_MS = 30_000L
     private const val LOCAL_FALLBACK_WINDOW_RADIUS = 40
+    private const val SEEK_FORWARD_THRESHOLD_MS = 10_000L
+    private const val SEEK_BACKWARD_THRESHOLD_MS = 5_000L
+    private const val SEEK_BURST_WINDOW_MS = 1_000L
+    private const val SEEK_BURST_MIN_DISTINCT_CUES = 4
+    private const val SEEK_SETTLE_DELAY_MS = 600L
+    private const val SEEK_NORMAL_ADVANCE_MAX_MS = 5_000L
 
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
-
     private var sessionGeneration = 0L
 
     @Volatile
@@ -43,13 +50,22 @@ object TranslationScheduler {
     private var timelineTextSet: Set<String> = emptySet()
     private var chunks: List<SubtitleChunk> = emptyList()
     private var cueIndexByText: Map<String, List<Int>> = emptyMap()
-
     private var playbackMs: Long = 0L
     private var firstRenderMs: Long = 0L
     private var probeDispatched: Boolean = false
     private var probeEndCueIndex: Int = -1
     private var warmupUnlocked: Boolean = false
     private var debounceRunnable: Runnable? = null
+
+    private var hasObservedRender: Boolean = false
+    private var lastRenderedCueIndex: Int = -1
+    private var lastRenderedStartMs: Long = -1L
+    private var activeWindowStartChunk: Int = -1
+    private var activeWindowEndChunk: Int = -1
+    private var isSeeking: Boolean = false
+    private var pendingSeekCueIndex: Int = -1
+    private var seekSettleRunnable: Runnable? = null
+    private val recentRenderEvents = ArrayDeque<Pair<Long, Int>>()
 
     @Volatile
     private var isInBackground: Boolean = false
@@ -87,35 +103,27 @@ object TranslationScheduler {
         onTranslated: (original: String, source: String) -> Unit,
     ) {
         if (cues.isEmpty()) return
-
         val sorted = cues
             .filter { it.normalizedText().isNotEmpty() }
             .sortedWith(compareBy<CaptionCue>({ it.startMs }, { it.windowId }))
         if (sorted.isEmpty()) return
-
         val incomingTexts = sorted.mapTo(HashSet(sorted.size * 2)) { it.normalizedText() }
-
         synchronized(lock) {
             sessionRef = session
             refreshCallback = onTranslated
             captionsDisabled = false
-
             val isSameVideoReload = timelineTextSet.isNotEmpty() &&
                 overlapRatio(incomingTexts, timelineTextSet) >= SAME_VIDEO_OVERLAP_THRESHOLD
-
             if (isSameVideoReload) {
                 session.observeNewCues(sorted)
                 logV(TAG, "Ignored same-video timeline reload, cues=${sorted.size}")
                 return
             }
-
             resetSessionLocked(clearSession = true)
             session.observeNewCues(sorted)
-
             timelineCues = sorted
             timelineTextSet = incomingTexts
             rebuildChunksLocked(sorted)
-
             logD(TAG, "Indexed new timeline: cues=${sorted.size}, chunks=${chunks.size}, gen=$sessionGeneration")
         }
     }
@@ -130,31 +138,25 @@ object TranslationScheduler {
         onTranslated: (original: String, source: String) -> Unit,
     ): Int {
         if (cues.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return 0
-
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
         if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return 0
-
         val toTranslate: List<CaptionCue>
         val generation: Long
         val newCueCount: Int
         synchronized(lock) {
             sessionRef = session
             refreshCallback = onTranslated
-
             // When a timeline is present, sliding window drives everything.
             if (chunks.isNotEmpty()) return 0
-
             val newlyObserved = session.observeNewCues(cues)
             newCueCount = newlyObserved.size
             val translatable = newlyObserved.filterNot { SubtitleFilter.shouldSkip(it.normalizedText()) }
             if (translatable.isEmpty()) return newCueCount
-
             val now = System.currentTimeMillis()
             if (firstRenderMs == 0L) {
                 firstRenderMs = now
                 scheduleDebounceUnlockLocked(generation = sessionGeneration)
             }
-
             generation = sessionGeneration
             toTranslate = if (warmupUnlocked) {
                 translatable
@@ -168,7 +170,6 @@ object TranslationScheduler {
                 }
             }
         }
-
         if (toTranslate.isNotEmpty()) {
             dispatchCueSlice(
                 cues = toTranslate,
@@ -186,7 +187,7 @@ object TranslationScheduler {
 
     /**
      * Called when YouTube actually renders a caption line on screen.
-     * Drives cold-start probing, debounce unlocking, and sliding-window prefetching.
+     * Drives cold-start probing, debounce unlocking, seek settle protection, and sliding-window prefetching.
      */
     fun onRenderedText(
         normalizedText: String,
@@ -194,38 +195,69 @@ object TranslationScheduler {
         onTranslated: (original: String, source: String) -> Unit,
     ) {
         if (normalizedText.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return
-
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
         if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return
-
         var probeSlice: List<CaptionCue>? = null
         var probeBefore: List<String> = emptyList()
         var probeAfter: List<String> = emptyList()
         var probeGeneration = 0L
-
         val chunksToDispatch = ArrayList<Pair<SubtitleChunk, Boolean>>()
         var dispatchGeneration = 0L
-
         synchronized(lock) {
             sessionRef = session
             refreshCallback = onTranslated
-
             if (chunks.isEmpty()) return
-
+            // Guard against ambiguous repeated short lines (e.g. "Okay.", "Yeah.") pulling
+            // playbackMs back toward an old position while waiting for a seek to settle.
+            if (isSeeking && (cueIndexByText[normalizedText]?.size ?: 0) > 1) {
+                return
+            }
             val cueIndex = findCueIndexLocked(normalizedText, playbackMs)
             if (cueIndex < 0) return
-
             val cue = timelineCues[cueIndex]
+            val now = System.currentTimeMillis()
+            val isSameCue = hasObservedRender && cueIndex == lastRenderedCueIndex
+            var isTimeJump = false
+            var isBurst = false
+            var isNormalAdvance = false
+            if (!isSameCue) {
+                val distinctBurstCues = recordBurstEventLocked(now, cueIndex)
+                isBurst = distinctBurstCues >= SEEK_BURST_MIN_DISTINCT_CUES
+                if (hasObservedRender && lastRenderedStartMs >= 0L && cue.startMs >= 0L) {
+                    val deltaMs = cue.startMs - lastRenderedStartMs
+                    isTimeJump = deltaMs > SEEK_FORWARD_THRESHOLD_MS || deltaMs < -SEEK_BACKWARD_THRESHOLD_MS
+                    isNormalAdvance = deltaMs in 0L..SEEK_NORMAL_ADVANCE_MAX_MS && !isBurst
+                }
+            }
             if (cue.startMs >= 0L) {
                 playbackMs = cue.startMs
+                lastRenderedStartMs = cue.startMs
+            }
+            lastRenderedCueIndex = cueIndex
+            hasObservedRender = true
+
+            if (isSeeking || isTimeJump || isBurst) {
+                pendingSeekCueIndex = cueIndex
+                if (!isSeeking) {
+                    isSeeking = true
+                    scheduleSeekSettleLocked(generation = sessionGeneration)
+                    logD(
+                        TAG,
+                        "Seek detected (jump=$isTimeJump, burst=$isBurst, cue=$cueIndex, ms=${cue.startMs}); " +
+                            "waiting ${SEEK_SETTLE_DELAY_MS}ms to settle",
+                    )
+                } else if (!isSameCue && !isNormalAdvance) {
+                    // Only reset the settle timer while the user is still scrubbing/jumping;
+                    // normal sequential playback after release lets the existing timer fire on time.
+                    scheduleSeekSettleLocked(generation = sessionGeneration)
+                }
+                return
             }
 
-            val now = System.currentTimeMillis()
             if (firstRenderMs == 0L) {
                 firstRenderMs = now
                 scheduleDebounceUnlockLocked(generation = sessionGeneration)
             }
-
             val probeLimit = effectiveProbeLines()
             if (!probeDispatched && probeLimit > 0) {
                 probeDispatched = true
@@ -244,7 +276,6 @@ object TranslationScheduler {
                     probeGeneration = sessionGeneration
                 }
             }
-
             val debounceMs = module.config.debounceMs.coerceAtLeast(0L)
             if (!warmupUnlocked) {
                 val elapsed = now - firstRenderMs
@@ -256,7 +287,6 @@ object TranslationScheduler {
                     cancelDebounceLocked()
                 }
             }
-
             if (warmupUnlocked) {
                 val currentChunkIdx = findChunkIndexForCueLocked(cueIndex)
                 if (currentChunkIdx >= 0) {
@@ -265,7 +295,6 @@ object TranslationScheduler {
                 }
             }
         }
-
         probeSlice?.let { slice ->
             val useBatch = isBatchContextActive() && slice.size > 1
             dispatchCueSlice(
@@ -279,7 +308,6 @@ object TranslationScheduler {
                 onFinished = {},
             )
         }
-
         for ((chunk, urgent) in chunksToDispatch) {
             dispatchChunk(chunk, dispatchGeneration, urgent)
         }
@@ -292,18 +320,19 @@ object TranslationScheduler {
     fun onConfigChanged() {
         synchronized(lock) {
             cancelDebounceLocked()
+            cancelSeekSettleLocked()
+            clearSeekTrackingLocked()
+            activeWindowStartChunk = -1
+            activeWindowEndChunk = -1
             sessionGeneration++
             TranslationManager.cancelAll(sessionGeneration)
-
             val savedCues = timelineCues
             val session = sessionRef
             session?.clear()
-
             firstRenderMs = 0L
             probeDispatched = false
             probeEndCueIndex = -1
             warmupUnlocked = false
-
             if (savedCues.isNotEmpty()) {
                 session?.observeNewCues(savedCues)
                 rebuildChunksLocked(savedCues)
@@ -321,7 +350,6 @@ object TranslationScheduler {
                 logD(TAG, "Captions disabled by user; cancelled pending translations")
                 return
             }
-
             captionsDisabled = false
             if (languageChanged) {
                 resetSessionLocked(clearSession = true)
@@ -351,6 +379,84 @@ object TranslationScheduler {
         }
     }
 
+    private fun scheduleSeekSettleLocked(generation: Long) {
+        cancelSeekSettleLocked()
+        val runnable = Runnable {
+            val chunksToDispatch = ArrayList<Pair<SubtitleChunk, Boolean>>()
+            var dispatchGeneration = 0L
+            synchronized(lock) {
+                if (generation != sessionGeneration || !module.config.enabled || isInBackground || captionsDisabled) {
+                    return@Runnable
+                }
+                isSeeking = false
+                seekSettleRunnable = null
+                recentRenderEvents.clear()
+                val targetCueIdx = pendingSeekCueIndex.takeIf { it in timelineCues.indices } ?: -1
+                pendingSeekCueIndex = -1
+                if (chunks.isEmpty()) return@Runnable
+                val targetChunkIdx = if (targetCueIdx >= 0) {
+                    findChunkIndexForCueLocked(targetCueIdx)
+                } else {
+                    findChunkIndexForPlaybackLocked(playbackMs)
+                }
+                if (targetChunkIdx < 0) return@Runnable
+                // User actively sought and settled at a destination; unlock warmup immediately
+                // instead of waiting out the initial cold-start debounce.
+                if (!warmupUnlocked) {
+                    warmupUnlocked = true
+                    cancelDebounceLocked()
+                }
+                val targetChunk = chunks[targetChunkIdx]
+                val inActiveWindow = activeWindowStartChunk >= 0 &&
+                    targetChunkIdx in activeWindowStartChunk..activeWindowEndChunk
+                val shouldCancelOld = targetChunk.state != ChunkState.DONE && !inActiveWindow
+                if (shouldCancelOld) {
+                    cancelActiveWorkLocked()
+                }
+                dispatchGeneration = sessionGeneration
+                collectWindowChunksLocked(targetChunkIdx, System.currentTimeMillis(), chunksToDispatch)
+                logD(
+                    TAG,
+                    "Seek settled at chunk #$targetChunkIdx (state=${targetChunk.state}, " +
+                        "inWindow=$inActiveWindow, cancelledOld=$shouldCancelOld, " +
+                        "dispatched=${chunksToDispatch.size}, gen=$dispatchGeneration)",
+                )
+            }
+            for ((chunk, urgent) in chunksToDispatch) {
+                dispatchChunk(chunk, dispatchGeneration, urgent)
+            }
+        }
+        seekSettleRunnable = runnable
+        mainHandler.postDelayed(runnable, SEEK_SETTLE_DELAY_MS)
+    }
+
+    private fun cancelSeekSettleLocked() {
+        seekSettleRunnable?.let { mainHandler.removeCallbacks(it) }
+        seekSettleRunnable = null
+    }
+
+    private fun clearSeekTrackingLocked() {
+        hasObservedRender = false
+        lastRenderedCueIndex = -1
+        lastRenderedStartMs = -1L
+        isSeeking = false
+        pendingSeekCueIndex = -1
+        recentRenderEvents.clear()
+    }
+
+    private fun recordBurstEventLocked(now: Long, cueIndex: Int): Int {
+        val cutoff = now - SEEK_BURST_WINDOW_MS
+        while (recentRenderEvents.isNotEmpty() && recentRenderEvents.peekFirst()!!.first < cutoff) {
+            recentRenderEvents.removeFirst()
+        }
+        recentRenderEvents.addLast(now to cueIndex)
+        val seen = HashSet<Int>(recentRenderEvents.size * 2)
+        for (event in recentRenderEvents) {
+            seen.add(event.second)
+        }
+        return seen.size
+    }
+
     private fun scheduleDebounceUnlockLocked(generation: Long) {
         cancelDebounceLocked()
         val delayMs = module.config.debounceMs.coerceAtLeast(0L)
@@ -358,7 +464,6 @@ object TranslationScheduler {
             warmupUnlocked = true
             return
         }
-
         val runnable = Runnable {
             val chunksToDispatch = ArrayList<Pair<SubtitleChunk, Boolean>>()
             var dispatchGeneration = 0L
@@ -368,6 +473,7 @@ object TranslationScheduler {
                 }
                 warmupUnlocked = true
                 debounceRunnable = null
+                if (isSeeking) return@Runnable
                 if (chunks.isNotEmpty()) {
                     val currentChunkIdx = findChunkIndexForPlaybackLocked(playbackMs)
                     if (currentChunkIdx >= 0) {
@@ -391,6 +497,11 @@ object TranslationScheduler {
 
     private fun cancelActiveWorkLocked() {
         cancelDebounceLocked()
+        cancelSeekSettleLocked()
+        isSeeking = false
+        pendingSeekCueIndex = -1
+        activeWindowStartChunk = -1
+        activeWindowEndChunk = -1
         sessionGeneration++
         TranslationManager.cancelAll(sessionGeneration)
         for (chunk in chunks) {
@@ -402,6 +513,10 @@ object TranslationScheduler {
 
     private fun resetSessionLocked(clearSession: Boolean) {
         cancelDebounceLocked()
+        cancelSeekSettleLocked()
+        clearSeekTrackingLocked()
+        activeWindowStartChunk = -1
+        activeWindowEndChunk = -1
         sessionGeneration++
         TranslationManager.cancelAll(sessionGeneration)
         timelineCues = emptyList()
@@ -422,11 +537,9 @@ object TranslationScheduler {
         val batchSize = module.config.batchSize.coerceIn(5, 50)
         val builtChunks = ArrayList<SubtitleChunk>()
         val indexMap = HashMap<String, MutableList<Int>>(sorted.size * 2)
-
         sorted.forEachIndexed { idx, cue ->
             indexMap.getOrPut(cue.normalizedText()) { ArrayList(1) }.add(idx)
         }
-
         var start = 0
         var chunkIdx = 0
         while (start < sorted.size) {
@@ -435,7 +548,6 @@ object TranslationScheduler {
             val after = sorted.subList(end, minOf(sorted.size, end + CONTEXT_LINES_AFTER)).map { it.text }
             val spanStart = if (start == 0) 0L else maxOf(0L, sorted[start].startMs)
             val spanEnd = if (end < sorted.size) maxOf(spanStart, sorted[end].startMs - 1) else Long.MAX_VALUE
-
             builtChunks.add(
                 SubtitleChunk(
                     index = chunkIdx++,
@@ -448,7 +560,6 @@ object TranslationScheduler {
             )
             start = end
         }
-
         chunks = builtChunks
         cueIndexByText = indexMap
     }
@@ -464,7 +575,8 @@ object TranslationScheduler {
             module.config.prefetchChunks.coerceIn(0, 1)
         }
         val lastIdx = minOf(currentChunkIdx + prefetchCount, chunks.lastIndex)
-
+        activeWindowStartChunk = currentChunkIdx
+        activeWindowEndChunk = lastIdx
         for (idx in currentChunkIdx..lastIdx) {
             val chunk = chunks[idx]
             when (chunk.state) {
@@ -492,7 +604,6 @@ object TranslationScheduler {
             }
             return
         }
-
         val useBatch = isBatchContextActive() && pending.size > 1
         dispatchCueSlice(
             cues = pending,
@@ -550,7 +661,6 @@ object TranslationScheduler {
             onFinished(true)
             return
         }
-
         val onItemTranslated: (String, String) -> Unit = { original, translated ->
             val active = synchronized(lock) { generation == sessionGeneration }
             if (active) {
@@ -558,7 +668,6 @@ object TranslationScheduler {
                 refreshCallback?.invoke(original, source)
             }
         }
-
         if (useBatch && TranslationManager.supportsBatching()) {
             val submitted = TranslationManager.translateBatchAsync(
                 texts = texts,
@@ -597,14 +706,12 @@ object TranslationScheduler {
             return closestCueIndexLocked(indices, nearMs)
         }
         if (timelineCues.isEmpty()) return -1
-
         // Fast path: check a local window around the current playback position first.
         val anchorIdx = estimateCueIndexByTimeLocked(nearMs)
         val localStart = maxOf(0, anchorIdx - LOCAL_FALLBACK_WINDOW_RADIUS)
         val localEnd = minOf(timelineCues.lastIndex, anchorIdx + LOCAL_FALLBACK_WINDOW_RADIUS)
         val localMatch = findSubstringMatchInRangeLocked(normalizedText, nearMs, localStart, localEnd)
         if (localMatch >= 0) return localMatch
-
         // Fallback: full timeline scan (e.g. after user seeks far away).
         return findSubstringMatchInRangeLocked(normalizedText, nearMs, 0, timelineCues.lastIndex)
     }
@@ -696,11 +803,9 @@ object TranslationScheduler {
         val dst = targetLanguage.trim().lowercase(Locale.ROOT).replace('_', '-')
         if (src.isEmpty() || src == "auto" || dst.isEmpty()) return false
         if (src == dst) return true
-
         val srcPrimary = src.substringBefore('-')
         val dstPrimary = dst.substringBefore('-')
         if (srcPrimary != dstPrimary) return false
-
         if (srcPrimary == "zh") {
             val srcIsHant = src.contains("hant") || src.endsWith("-tw") || src.endsWith("-hk") || src.endsWith("-mo")
             val srcIsHans = src.contains("hans") || src.endsWith("-cn") || src.endsWith("-sg")

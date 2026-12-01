@@ -71,12 +71,15 @@
     <string name="clear_local_cache">Clear translation cache</string>
     <string name="local_cache_empty">Empty</string>
     <string name="local_cache_stats">%1$d cached entries (%2$s)</string>
+    <string name="confirm_clear_action">Clear</string>
+    <string name="clear_local_cache_confirm_message">Clear all %1$d cached translations (%2$s)? This cannot be undone.</string>
     <string name="clear_local_cache_done">Cleared %1$d cached translations</string>
     <string name="token_usage_title">Token usage stats</string>
     <string name="token_usage_summary">Today %1$s · Total %2$s</string>
     <string name="token_usage_summary_with_budget">Today %1$s / %2$s · Total %3$s</string>
     <string name="token_usage_detail_message">Today (%1$s)\n• Requests: %2$d\n• Input tokens: %3$d (cached: %4$d)\n• Output tokens: %5$d\n• Total tokens: %6$d\n• Local cache hits: %7$d lines\n\nAll time\n• Requests: %8$d\n• Input tokens: %9$d (cached: %10$d)\n• Output tokens: %11$d\n• Total tokens: %12$d\n• Local cache hits: %13$d lines</string>
     <string name="token_usage_reset">Reset</string>
+    <string name="token_usage_reset_confirm_message">Reset all today and all-time token usage counters? This cannot be undone.</string>
     <string name="token_usage_reset_done">Token usage stats reset</string>
     <string name="daily_budget_title">Daily token budget (empty = unlimited)</string>
     <string name="daily_budget_unlimited">Unlimited</string>
@@ -102,6 +105,7 @@
     <string name="debug_log_size">Current log size: %1$s (exports to Download/)</string>
     <string name="export_debug_log_success">Exported to %1$s</string>
     <string name="export_debug_log_failed">Export failed: %1$s</string>
+    <string name="clear_debug_log_confirm_message">Delete the local debug log file (%1$s)? This cannot be undone.</string>
     <string name="clear_debug_log_done">Debug log cleared</string>
     <string name="degrade_batch_fallback_single">PolyglotYT: Batch missed %1$d lines, falling back to single-line</string>
     <string name="degrade_network_cooldown">PolyglotYT: Translation failed, retrying in %1$ds</string>

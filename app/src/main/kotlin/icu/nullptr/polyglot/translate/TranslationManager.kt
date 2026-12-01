@@ -26,28 +26,35 @@ object TranslationManager {
     private val activeConnections = ConcurrentHashMap<HttpURLConnection, Long>()
     private val currentGeneration = AtomicLong(0L)
 
-    // Converged to 2 dedicated threads: 1 for urgent/current chunk & probe, 1 for background prefetch.
+    // Converged to 2 dedicated translation threads plus a lightweight background cancel worker.
     private val urgentExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Urgent"))
     private val prefetchExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Prefetch"))
+    private val cancelExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Cancel"))
 
     fun supportsBatching(): Boolean = translator() === OpenAICompatibleTranslator
 
-    /** Cancels all stale generations and actively disconnects any in-flight HTTP requests. */
+    /** Cancels all stale generations and disconnects any in-flight HTTP requests off the main thread. */
     fun cancelAll(newGeneration: Long) {
         currentGeneration.set(newGeneration)
         inFlight.clear()
+        val toAbort = ArrayList<HttpURLConnection>()
         val iterator = activeConnections.entries.iterator()
-        var aborted = 0
         while (iterator.hasNext()) {
             val (connection, gen) = iterator.next()
             if (gen != TranslationRequest.UNTRACKED_GENERATION && gen < newGeneration) {
                 iterator.remove()
-                aborted++
-                runCatching { connection.disconnect() }
+                toAbort.add(connection)
             }
         }
-        if (aborted > 0) {
-            logD(TAG, "Aborted $aborted active HTTP connection(s) for gen<$newGeneration")
+        if (toAbort.isNotEmpty()) {
+            logD(TAG, "Aborted ${toAbort.size} active HTTP connection(s) for gen<$newGeneration")
+            runCatching {
+                cancelExecutor.execute {
+                    for (connection in toAbort) {
+                        runCatching { connection.disconnect() }
+                    }
+                }
+            }
         }
     }
 
@@ -100,9 +107,7 @@ object TranslationManager {
                     generation = generation,
                 )
             }
-
             if (!isGenerationActive(generation)) return@submitTranslationJob false
-
             val missed = ArrayList<String>()
             uncached.forEachIndexed { index, original ->
                 val translated = results.getOrNull(index).orEmpty()
@@ -113,7 +118,6 @@ object TranslationManager {
                     missed.add(original)
                 }
             }
-
             // Recover missed lines: mini-batch for 1..4 missed; degrade to single-line for >4 or still missed.
             val stillMissed = ArrayList<String>()
             if (missed.isNotEmpty() && missed.size <= MAX_MINI_BATCH_RETRY_LINES &&
@@ -147,7 +151,6 @@ object TranslationManager {
             } else if (missed.size > MAX_MINI_BATCH_RETRY_LINES) {
                 stillMissed.addAll(missed)
             }
-
             // Degrade to single-line fallback so missed lines are never silently dropped.
             if (stillMissed.isNotEmpty() && isGenerationActive(generation) &&
                 !TokenUsageTracker.isDailyBudgetExceeded()
@@ -171,7 +174,6 @@ object TranslationManager {
                             logW(TAG, "Single-line fallback failed, length=${original.length}", e)
                         }
                     }.getOrNull()
-
                     if (!translated.isNullOrBlank()) {
                         consecutiveFailures = 0
                         TranslationCache.put(normalizedSource, targetLanguage, original, translated)
@@ -183,7 +185,6 @@ object TranslationManager {
                     }
                 }
             }
-
             true
         }
 
@@ -236,7 +237,6 @@ object TranslationManager {
                         logW(TAG, "Caption translation failed, length=${original.length}", e)
                     }
                 }.getOrNull()
-
                 if (!translated.isNullOrBlank()) {
                     consecutiveFailures = 0
                     TranslationCache.put(normalizedSource, targetLanguage, original, translated)
@@ -291,14 +291,12 @@ object TranslationManager {
             onComplete(true)
             return true
         }
-
         val executor = if (urgent) urgentExecutor else prefetchExecutor
         return try {
             executor.execute {
                 var succeeded = false
                 try {
                     if (!isGenerationActive(generation)) return@execute
-
                     // 1. Check local SQLite cache first (zero token cost, works even if over daily budget).
                     val cached = TranslationCache.getBatch(normalizedSource, targetLanguage, claimed)
                     if (cached.isNotEmpty()) {
@@ -309,15 +307,12 @@ object TranslationManager {
                         if (!isGenerationActive(generation)) return@execute
                         onTranslated(original, translated)
                     }
-
                     val uncached = claimed.filter { it !in cached }
                     if (uncached.isEmpty()) {
                         succeeded = true
                         return@execute
                     }
-
                     if (!isGenerationActive(generation)) return@execute
-
                     // 2. Enforce daily token budget before making any API call.
                     if (TokenUsageTracker.isDailyBudgetExceeded()) {
                         DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
@@ -325,7 +320,6 @@ object TranslationManager {
                         succeeded = true
                         return@execute
                     }
-
                     // 3. Run provider-specific batch or single-line translation for uncached lines.
                     succeeded = translateUncached(normalizedSource, uncached)
                 } catch (e: Throwable) {
@@ -348,7 +342,6 @@ object TranslationManager {
         var attempt = 0
         var lastError: Throwable? = null
         val maxRetries = module.config.maxRetries.coerceAtLeast(0)
-
         while (attempt <= maxRetries) {
             if (!isGenerationActive(generation)) {
                 throw IllegalStateException("Translation cancelled")
@@ -363,7 +356,6 @@ object TranslationManager {
             }
             attempt++
         }
-
         throw lastError ?: IllegalStateException("Translation cancelled")
     }
 
@@ -398,7 +390,6 @@ object TranslationManager {
         generation: Long,
     ): String {
         if (text.isBlank()) return ""
-
         val request = TranslationRequest(
             texts = listOf(text),
             sourceLanguage = sourceLanguage,
@@ -433,7 +424,6 @@ object TranslationManager {
 
     private class ThreadFactory(private val role: String) : java.util.concurrent.ThreadFactory {
         private val counter = AtomicInteger(0)
-
         override fun newThread(runnable: Runnable): Thread =
             Thread(runnable, "PolyglotYT-$role-${counter.incrementAndGet()}").apply {
                 isDaemon = true
