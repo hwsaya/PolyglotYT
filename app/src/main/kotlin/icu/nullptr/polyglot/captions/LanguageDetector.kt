@@ -3,7 +3,6 @@ package icu.nullptr.polyglot.captions
 import java.util.Locale
 
 object LanguageDetector {
-
     private val simplifiedOnlyChars: Set<Char> = (
         "个们来没还会现时间问题让给听见开关" +
             "体国学发对为说话车门乐业龙龟云电广厂义习旧归丽达过这边进远连选际证读课馆头"
@@ -38,7 +37,7 @@ object LanguageDetector {
             "per", "con", "sono", "da", "in", "le", "del",
         ),
         "pt" to setOf(
-            "o", "a", "os", "as", "de", "que", "em", "um",
+            "os", "as", "de", "que", "em", "um",
             "uma", "com", "não", "para", "do", "da", "dos", "das",
         ),
     )
@@ -110,6 +109,7 @@ object LanguageDetector {
         val scores = HashMap<String, Int>(latinStopwords.size * 2)
         for (match in latinWordRegex.findAll(text)) {
             val word = match.value.lowercase(Locale.ROOT)
+            if (word.length < 2) continue
             for ((lang, words) in latinStopwords) {
                 if (word in words) {
                     scores[lang] = (scores[lang] ?: 0) + 1

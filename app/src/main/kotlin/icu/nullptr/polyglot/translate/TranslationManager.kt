@@ -137,6 +137,8 @@ object TranslationManager {
                                 stillMissed.add(original)
                             }
                         }
+                        val recovered = missed.size - stillMissed.size
+                        logD(TAG, "Mini-batch retry recovered $recovered/${missed.size} missed line(s) ($context)")
                     }
                 }.onFailure { e ->
                     logW(TAG, "Missed-line mini-batch retry failed, lines=${missed.size}", e)

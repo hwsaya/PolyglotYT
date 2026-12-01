@@ -141,8 +141,7 @@ object TranslationScheduler {
             tryDetectLanguageFromSamples(sampleTexts)
         }
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
-        if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return 0
-        if (isSkippedLanguage(sourceLanguage, module.config.skipLanguages)) return 0
+        if (shouldSkipByLanguage(sourceLanguage, CaptionLanguageState.currentOriginLanguage())) return 0
         val toTranslate: List<CaptionCue>
         val generation: Long
         val newCueCount: Int
@@ -201,8 +200,7 @@ object TranslationScheduler {
             tryDetectLanguageFromSamples(sampleTexts)
         }
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
-        if (isSameLanguage(sourceLanguage, module.config.targetLanguage)) return
-        if (isSkippedLanguage(sourceLanguage, module.config.skipLanguages)) return
+        if (shouldSkipByLanguage(sourceLanguage, CaptionLanguageState.currentOriginLanguage())) return
         var probeSlice: List<CaptionCue>? = null
         var probeBefore: List<String> = emptyList()
         var probeAfter: List<String> = emptyList()
@@ -882,6 +880,20 @@ object TranslationScheduler {
             if (text in existing) matches++
         }
         return matches.toDouble() / incoming.size.toDouble()
+    }
+
+    private fun shouldSkipByLanguage(sourceLanguage: String, originLanguage: String?): Boolean {
+        val target = module.config.targetLanguage
+        val skip = module.config.skipLanguages
+        if (isSameLanguage(sourceLanguage, target) || isSkippedLanguage(sourceLanguage, skip)) {
+            return true
+        }
+        if (!originLanguage.isNullOrBlank() &&
+            (isSameLanguage(originLanguage, target) || isSkippedLanguage(originLanguage, skip))
+        ) {
+            return true
+        }
+        return false
     }
 
     internal fun isSameLanguage(sourceLanguage: String, targetLanguage: String): Boolean {
