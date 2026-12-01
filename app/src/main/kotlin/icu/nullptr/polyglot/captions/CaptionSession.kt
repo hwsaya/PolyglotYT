@@ -14,21 +14,15 @@ class CaptionSession {
         return translations[normalize(original)]
     }
 
-    /**
-     * Fuzzy fragment lookup used ONLY when exact lookup fails.
-     * Guards against short words (e.g. "Yes", "No", "OK") or mid-word substrings hijacking unrelated cues.
-     */
     fun translatedCueContaining(fragment: String?): CaptionTranslation? {
         val normalized = normalize(fragment.orEmpty())
         if (normalized.length < MIN_CONTAINING_FRAGMENT_LENGTH) return null
-
         for (cue in observedCues.values) {
             val cueText = cue.normalizedText()
             if (cueText == normalized) continue
             val matchIndex = cueText.indexOf(normalized)
             if (matchIndex < 0) continue
             if (!hasCleanBoundary(cueText, matchIndex, normalized.length)) continue
-
             val translated = translations[cueText] ?: continue
             return CaptionTranslation(cueText, translated)
         }

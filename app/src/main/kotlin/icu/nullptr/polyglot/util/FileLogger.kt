@@ -15,9 +15,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Opt-in local debug log collector with bounded file size and zero-permission export to Download/.
- */
 object FileLogger {
     private const val LOG_FILE_NAME = "polyglot.log"
     private const val MAX_LOG_BYTES = 2L * 1024L * 1024L
@@ -54,7 +51,6 @@ object FileLogger {
         val enabled = runCatching { module.config.debugLogEnabled }.getOrDefault(false)
         if (!enabled) return
         val file = logFile ?: return
-
         val timestamp = timeFormat.get()?.format(Date()).orEmpty()
         val levelChar = when (level) {
             Log.VERBOSE -> 'V'
@@ -81,7 +77,6 @@ object FileLogger {
                 if (!endsWith('\n')) append('\n')
             }
         }
-
         synchronized(lock) {
             runCatching {
                 file.parentFile?.mkdirs()
@@ -113,10 +108,6 @@ object FileLogger {
         }
     }
 
-    /**
-     * Exports the current log file into public Download/ via MediaStore (Android 10+, no storage permission needed).
-     * Returns the display path (e.g. "Download/PolyglotYT_log_20261130_100500.txt").
-     */
     fun exportToDownloads(context: Context): Result<String> {
         val snapshotBytes = synchronized(lock) {
             val file = logFile
@@ -125,9 +116,7 @@ object FileLogger {
             }
             runCatching { file.readBytes() }.getOrElse { return Result.failure(it) }
         }
-
         val fileName = "PolyglotYT_log_${exportNameFormat.get()?.format(Date()) ?: System.currentTimeMillis()}.txt"
-
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = context.contentResolver
@@ -143,7 +132,6 @@ object FileLogger {
                     resolver.openOutputStream(uri)?.use { out ->
                         out.write(snapshotBytes)
                     } ?: throw IllegalStateException("Unable to open MediaStore output stream")
-
                     val completed = ContentValues().apply {
                         put(MediaStore.Downloads.IS_PENDING, 0)
                     }
@@ -173,7 +161,6 @@ object FileLogger {
         val startOffset = (length - KEEP_LOG_BYTES).coerceAtLeast(0L)
         val tail = RandomAccessFile(file, "r").use { raf ->
             raf.seek(startOffset)
-            // Skip partial first line for clean UTF-8 boundary
             raf.readLine()
             val remaining = (length - raf.filePointer).coerceAtLeast(0L).toInt()
             ByteArray(remaining).also { raf.readFully(it) }

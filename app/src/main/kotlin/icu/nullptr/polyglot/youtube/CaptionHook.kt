@@ -39,23 +39,18 @@ object CaptionHook : BaseHook {
 
     override fun install(dexkit: DexKitBridge): Int {
         var installed = 0
-
         if (installTimelineBuildHook(dexkit)) {
             installed++
         }
-
         if (installOverlayUpdateHooks(dexkit)) {
             installed++
         }
-
         if (installRenderTextHooks(dexkit)) {
             installed++
         }
-
         if (installCaptionLanguageHooks(dexkit)) {
             installed++
         }
-
         logI(name, "Installed $installed caption hook(s)")
         return installed
     }
@@ -71,7 +66,6 @@ object CaptionHook : BaseHook {
             logW(name, "Caption timeline builder not found")
             return false
         }
-
         hook(method) { chain ->
             val result = chain.proceed()
             val cues = extractTimelineCues(result)
@@ -81,7 +75,6 @@ object CaptionHook : BaseHook {
             }
             result
         }
-
         logD(name, "Hooked caption timeline builder: ${method.shortName()}")
         return true
     }
@@ -91,44 +84,35 @@ object CaptionHook : BaseHook {
             .map { it.toMethod() }
             .filter { method ->
                 View::class.java.isAssignableFrom(method.declaringClass) &&
-                        method.declaringClass.hasInstanceFieldAssignableTo(Editable::class.java)
+                    method.declaringClass.hasInstanceFieldAssignableTo(Editable::class.java)
             }
             .distinctBy { it.stableId() }
-
         var installed = 0
         for (method in methods) {
             hook(method) { chain ->
                 if (applyingTranslatedText.get() == true) {
                     return@hook chain.proceed()
                 }
-
                 if (!module.config.enabled) {
                     return@hook chain.proceed()
                 }
-
                 val thisObject = chain.thisObject ?: return@hook chain.proceed()
                 if (!thisObject.javaClass.hasInstanceFieldAssignableTo(Editable::class.java)) {
                     return@hook chain.proceed()
                 }
-
                 val original = chain.getArg(0) as? CharSequence
                     ?: return@hook chain.proceed()
                 val normalizedOriginal = CaptionCue.normalize(original.toString())
                 rememberRendererState(thisObject, method, normalizedOriginal)
-
                 if (session.observeRenderedText(original)) {
                     val length = normalizedOriginal.length
                     logV(name, "Observed rendered caption text, length=$length")
                 }
-
                 TranslationScheduler.onRenderedText(normalizedOriginal, session, ::refreshVisibleRenderers)
-
-                // Exact match takes priority so short cues (e.g. "Yes", "No") never get hijacked by fuzzy substring lookup.
                 val formatted = formatCaption(original)
                 if (formatted !== original && formatted.toString() != original.toString()) {
                     return@hook chain.proceed(arrayOf(formatted))
                 }
-
                 session.translatedCueContaining(normalizedOriginal)?.let { translation ->
                     val replacement = replacementForTranslatedCue(
                         cueText = translation.original,
@@ -137,14 +121,11 @@ object CaptionHook : BaseHook {
                     )
                     return@hook chain.proceed(arrayOf(replacement))
                 }
-
                 chain.proceed()
             }
-
             logD(name, "Hooked caption renderer: ${method.shortName()}")
             installed++
         }
-
         if (installed == 0) {
             logW(name, "Caption renderer not found")
         }
@@ -156,16 +137,13 @@ object CaptionHook : BaseHook {
             logW(name, "Caption track class not found")
             return false
         }
-
         val methods = dexkit.findCaptionTrackStateMethods(trackClassName)
             .map { it.toMethod() }
             .distinctBy { it.stableId() }
-
         if (methods.isEmpty()) {
             logW(name, "Caption language methods not found")
             return false
         }
-
         for (method in methods) {
             hook(method) { chain ->
                 observeCaptionTrack(chain.getArg(0), "${method.shortName()} arg0")
@@ -173,7 +151,6 @@ object CaptionHook : BaseHook {
                 result
             }
         }
-
         logD(name, "Hooked caption language trackers: ${methods.size}")
         return true
     }
@@ -183,10 +160,9 @@ object CaptionHook : BaseHook {
             .map { it.toMethod() }
             .filter { method ->
                 View::class.java.isAssignableFrom(method.declaringClass) &&
-                        method.declaringClass.hasInstanceFieldAssignableTo(SparseArray::class.java)
+                    method.declaringClass.hasInstanceFieldAssignableTo(SparseArray::class.java)
             }
             .distinctBy { it.stableId() }
-
         var installed = 0
         for (method in methods) {
             hook(method) { chain ->
@@ -199,11 +175,9 @@ object CaptionHook : BaseHook {
                 }
                 chain.proceed()
             }
-
             logD(name, "Hooked caption overlay update: ${method.shortName()}")
             installed++
         }
-
         if (installed == 0) {
             logW(name, "Caption overlay update methods not found")
         }
@@ -212,25 +186,20 @@ object CaptionHook : BaseHook {
 
     private fun extractTimelineCues(result: Any?): List<CaptionCue> {
         if (result == null) return emptyList()
-
         val lists = result.instanceFieldValues()
             .filterIsInstance<List<*>>()
             .filter { it.isNotEmpty() }
         val texts = lists.firstOrNull { list -> list.any { it is CharSequence } } ?: return emptyList()
         val timeLists = lists.filter { list -> list.all { it is Number } }
         if (timeLists.size < 2) return emptyList()
-
         val (starts, ends) = orderedTimelineTimeLists(timeLists[0], timeLists[1])
-
         val size = minOf(starts.size, ends.size, texts.size)
         if (size == 0) return emptyList()
-
         val cues = ArrayList<CaptionCue>(size)
         for (index in 0 until size) {
             val text = texts[index] as? CharSequence ?: continue
             val normalized = CaptionCue.normalize(text.toString())
             if (normalized.isEmpty()) continue
-
             cues.add(
                 CaptionCue(
                     videoId = "",
@@ -257,7 +226,6 @@ object CaptionHook : BaseHook {
             .filter { it.isNotEmpty() }
             .maxByOrNull { it.length }
             ?: return null
-
         return CaptionCue(
             videoId = "",
             startMs = firstInstanceFieldValue<Long>() ?: CaptionCue.UNKNOWN_TIME_MS,
@@ -320,7 +288,6 @@ object CaptionHook : BaseHook {
 
     private fun logObservedCueCount(newCueCount: Int, source: String) {
         if (newCueCount <= 0) return
-
         val total = session.observedCueCount()
         if (total <= 5 || total % 25 == 0) {
             logV(name, "Observed $newCueCount new caption cue(s) from $source, total=$total")
@@ -334,7 +301,6 @@ object CaptionHook : BaseHook {
             disabled = update.captionsDisabled,
         )
         if (!update.languageChanged) return
-
         synchronized(rendererStates) {
             rendererStates.clear()
         }
@@ -343,7 +309,6 @@ object CaptionHook : BaseHook {
 
     private fun rememberRendererState(renderer: Any, method: Method, normalizedText: String) {
         if (normalizedText.isEmpty()) return
-
         synchronized(rendererStates) {
             rendererStates[renderer] = RendererState(
                 method = method,
@@ -362,9 +327,8 @@ object CaptionHook : BaseHook {
         val normalizedCue = CaptionCue.normalize(cueText)
         val normalizedFragment = CaptionCue.normalize(renderedFragment)
         if (normalizedCue.isEmpty() || normalizedFragment.isEmpty()) return renderedFragment
-
         val shouldDisplayBlock = normalizedCue == normalizedFragment ||
-                normalizedCue.endsWith(normalizedFragment)
+            normalizedCue.endsWith(normalizedFragment)
         return if (shouldDisplayBlock) {
             BilingualFormatter.format(normalizedCue, translated)
         } else {
@@ -375,7 +339,6 @@ object CaptionHook : BaseHook {
     private fun refreshVisibleRenderers(original: String, source: String) {
         val normalized = CaptionCue.normalize(original)
         if (normalized.isEmpty()) return
-
         mainHandler.post {
             val now = System.currentTimeMillis()
             val snapshot = synchronized(rendererStates) {
@@ -383,10 +346,8 @@ object CaptionHook : BaseHook {
                     .filter { (_, state) -> now - state.updatedAtMs <= RENDERER_STATE_TTL_MS }
                     .map { (renderer, state) -> renderer to state }
             }
-
             val formatted = formatCaption(normalized)
             if (formatted.toString() == normalized) return@post
-
             val exactTargets = snapshot.filter { (_, state) -> state.normalizedText == normalized }
             if (exactTargets.isNotEmpty()) {
                 for ((renderer, state) in exactTargets) {
@@ -394,16 +355,13 @@ object CaptionHook : BaseHook {
                 }
                 return@post
             }
-
             val coveredTargets = snapshot
                 .filter { (_, state) -> state.normalizedText.isNotEmpty() && normalized.contains(state.normalizedText) }
                 .sortedBy { (_, state) -> state.sequence }
             if (coveredTargets.isEmpty()) return@post
-
             for ((renderer, state) in coveredTargets.dropLast(1)) {
                 invokeRenderer(renderer, state.method, "", source, normalized.length)
             }
-
             val anchor = coveredTargets.last()
             invokeRenderer(anchor.first, anchor.second.method, formatted, source, normalized.length)
         }
@@ -444,15 +402,13 @@ object CaptionHook : BaseHook {
                 usingEqStrings(NON_DECREASING_SUBTITLE_TIME_ERROR)
             }
         }.singleOrNull()
-
         val builderClass = addLineMethod?.declaredClass ?: return null
         val candidates = builderClass.methods.filter { method ->
             method.isMethod &&
-                    method.paramCount == 0 &&
-                    method.returnTypeName != "void" &&
-                    method.returnType?.hasAtLeastListFields(count = 3) == true
+                method.paramCount == 0 &&
+                method.returnTypeName != "void" &&
+                method.returnType?.hasAtLeastListFields(count = 3) == true
         }
-
         return candidates.singleOrNull() ?: candidates.firstOrNull()
     }
 
@@ -477,8 +433,8 @@ object CaptionHook : BaseHook {
                 paramTypes("java.lang.CharSequence")
             }
         }.filter { method ->
-            method.declaredClass?.hasInstanceFieldTypeInHierarchy(EDITABLE_TYPE) == true
-            && !method.isConstructor
+            method.declaredClass?.hasInstanceFieldTypeInHierarchy(EDITABLE_TYPE) == true &&
+                !method.isConstructor
         }
 
     private fun DexKitBridge.findCaptionOverlayUpdateMethods(): List<MethodData> =
@@ -488,8 +444,8 @@ object CaptionHook : BaseHook {
                 paramTypes("java.util.List")
             }
         }.filter { method ->
-            method.declaredClass?.hasInstanceFieldTypeInHierarchy(SPARSE_ARRAY_TYPE) == true
-            && !method.isConstructor
+            method.declaredClass?.hasInstanceFieldTypeInHierarchy(SPARSE_ARRAY_TYPE) == true &&
+                !method.isConstructor
         }
 
     private fun DexKitBridge.findCaptionTrackClassName(): String? =
@@ -512,7 +468,7 @@ object CaptionHook : BaseHook {
             }
         }.filter { method ->
             method.isMethod &&
-                    !Modifier.isAbstract(method.modifiers)
+                !Modifier.isAbstract(method.modifiers)
         }
 
     private const val NON_DECREASING_SUBTITLE_TIME_ERROR =

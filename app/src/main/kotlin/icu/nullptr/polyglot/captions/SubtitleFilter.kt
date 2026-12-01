@@ -2,14 +2,9 @@ package icu.nullptr.polyglot.captions
 
 import java.util.Locale
 
-/**
- * Filters out meaningless subtitle lines (music notes, pure punctuation/numbers, sound-effect tags)
- * so they pass through unchanged at zero token cost.
- */
 object SubtitleFilter {
     private val musicAndSymbolsOnly = Regex("^[\\s\\p{P}\\p{S}\\d♪♫♬♩♭♯🎵🎶👏😂🤣]+$")
     private val bracketedTag = Regex("^[\\[\\(（【<]([^\\]\\)）】>]{1,24})[\\]\\)）】>]$")
-
     private val nonSpeechTags = setOf(
         "music",
         "applause",
@@ -48,7 +43,6 @@ object SubtitleFilter {
     fun shouldSkip(normalizedText: String): Boolean {
         if (normalizedText.isBlank()) return true
         if (musicAndSymbolsOnly.matches(normalizedText)) return true
-
         val tagMatch = bracketedTag.matchEntire(normalizedText)
         if (tagMatch != null) {
             val inner = tagMatch.groupValues[1].trim().lowercase(Locale.ROOT)

@@ -9,11 +9,6 @@ import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.translate.TokenUsageTracker
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Rate-limited Toast notifier for runtime feature degradations
- * (batch fallback, network cooldown, missing API key, daily token budget reached)
- * and immediate user-action validation notices.
- */
 object DegradeNotifier {
     private const val TAG = "DegradeNotifier"
     private const val COOLDOWN_MS = 30_000L

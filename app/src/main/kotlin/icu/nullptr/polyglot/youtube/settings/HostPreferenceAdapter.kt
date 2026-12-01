@@ -68,10 +68,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             }
         }
 
-    /**
-     * Re-applies the authoritative MMKV checked state after a SwitchPreference is attached to
-     * PreferenceScreen so stale values from YouTube's default SharedPreferences never override it.
-     */
     fun syncSwitchChecked(
         context: Context,
         classes: HostPreferenceClasses,
@@ -140,7 +136,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
         icon: SettingsIcon?,
     ) {
         if (icon == null) return
-
         val drawable = icon.loadDrawable(context) ?: run {
             logW(TAG, "Unable to resolve settings icon for ${icon.name}")
             return
@@ -151,7 +146,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             logW(TAG, "Unable to find preference icon setter")
             return
         }
-
         runCatching {
             setter.invoke(this, drawable)
         }.onFailure { e ->
@@ -174,11 +168,9 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
     private fun Context.resolveThemeColor(attribute: Int): Int? {
         val value = TypedValue()
         if (!theme.resolveAttribute(attribute, value, true)) return null
-
         if (value.type in TypedValue.TYPE_FIRST_COLOR_INT..TypedValue.TYPE_LAST_COLOR_INT) {
             return value.data
         }
-
         return runCatching {
             if (value.resourceId != 0) resources.getColorStateList(value.resourceId, theme).defaultColor else null
         }.getOrNull()
@@ -205,14 +197,12 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             logW(TAG, "Unable to resolve preference layout $layoutName")
             return
         }
-
         val layoutField = preferenceLayoutFields[preferenceClass] ?: preferenceClass.findLayoutResourceField(context)
             ?.also { preferenceLayoutFields[preferenceClass] = it }
         if (layoutField == null) {
             logW(TAG, "Unable to find preference layout field")
             return
         }
-
         runCatching {
             layoutField.isAccessible = true
             layoutField.setInt(this, layoutId)
@@ -241,7 +231,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                     it.parameterTypes[0].isAssignableFrom(Context::class.java) &&
                     it.returnType.name == PREFERENCE_SCREEN_CLASS_NAME
             } ?: return null
-
         return runCatching {
             method.isAccessible = true
             method.invoke(manager, context)
@@ -274,7 +263,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                     it.parameterTypes.size == 1 &&
                     it.parameterTypes[0].name == PREFERENCE_SCREEN_CLASS_NAME
             } ?: return false
-
         return runCatching {
             method.isAccessible = true
             method.invoke(this, screen)
@@ -303,7 +291,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 logW(TAG, "Unable to call preference key setter", e)
             }
         }
-
         setFirstStringField(value = key)
     }
 
@@ -316,7 +303,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 logW(TAG, "Unable to call preference title setter", e)
             }
         }
-
         setFirstEmptyCharSequenceField(title)
     }
 
@@ -329,7 +315,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 logW(TAG, "Unable to call preference summary setter", e)
             }
         }
-
         setFirstEmptyCharSequenceField(summary)
     }
 
@@ -347,7 +332,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                         method.parameterTypes[1] == Any::class.java
                 }
             } ?: return
-
         val listener = Proxy.newProxyInstance(
             listenerField.type.classLoader,
             arrayOf(listenerField.type),
@@ -364,7 +348,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 else -> defaultReturnValue(method.returnType)
             }
         }
-
         listenerField.isAccessible = true
         listenerField.set(this, listener)
     }
@@ -379,7 +362,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                         it.get(this) == null
                     }.getOrDefault(false)
             } ?: return
-
         field.set(this, value)
     }
 
@@ -393,7 +375,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                         it.get(this) == null
                     }.getOrDefault(false)
             } ?: return
-
         field.set(this, value)
     }
 
@@ -404,7 +385,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
     ): Any? {
         if (preferenceClass.isInstance(this) && hasStringFieldValue(key)) return this
         if (!preferenceGroupClass.isInstance(this)) return null
-
         for (child in preferenceChildren(preferenceClass).orEmpty()) {
             child.findPreferenceByString(key, preferenceClass, preferenceGroupClass)?.let { return it }
         }
@@ -416,7 +396,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
         val candidates = fieldsInHierarchy()
             .filter { !Modifier.isStatic(it.modifiers) && it.type == Integer.TYPE }
             .toList()
-
         for (field in candidates) {
             val lower = constructor.newInstance(context)
             val higher = constructor.newInstance(context)
@@ -441,14 +420,12 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
         val candidates = fieldsInHierarchy()
             .filter { field -> !Modifier.isStatic(field.modifiers) && field.type == Integer.TYPE }
             .toList()
-
         candidates.firstOrNull { field ->
             defaultLayoutId != 0 && runCatching {
                 field.isAccessible = true
                 field.getInt(preference) == defaultLayoutId
             }.getOrDefault(false)
         }?.let { return it }
-
         return candidates
             .filter { field -> orderField?.name != field.name }
             .firstOrNull { field ->
@@ -475,7 +452,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 logW(TAG, "Unable to call switch checked setter", e)
             }
         }
-
         val checkedField = javaClass.fieldsInHierarchy()
             .filter { !Modifier.isStatic(it.modifiers) && it.type == java.lang.Boolean.TYPE }
             .firstOrNull() ?: return
@@ -492,7 +468,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                     it.parameterTypes.contentEquals(arrayOf(java.lang.Boolean.TYPE))
             }
             .toList()
-
         var fallbackMatch: Method? = null
         for (method in candidates) {
             val preference = constructor.newInstance(context)
@@ -509,14 +484,12 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 value == true && afterTrue[field] == false
             }
             if (changedToTrue.isEmpty() || changedToFalse) continue
-
             val afterFalse = runCatching {
                 method.invoke(preference, false)
                 preference.booleanFieldValues()
             }.getOrNull() ?: continue
             val reverted = changedToTrue.filter { afterFalse[it] == false }
             if (reverted.isEmpty()) continue
-
             if (changedToTrue.size >= 2 && reverted.size == 1) {
                 return method
             }
@@ -538,7 +511,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
     private fun Any.appendPreference(entry: Any, preferenceClass: Class<*>): Boolean {
         val beforeChildren = preferenceChildren(preferenceClass).orEmpty()
         if (entry in beforeChildren) return true
-
         methods.addPreference?.let { method ->
             runCatching {
                 method.invoke(this, entry)
@@ -549,7 +521,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 return true
             }
         }
-
         val candidates = javaClass.methodsInHierarchy()
             .filter {
                 it.returnType == java.lang.Void.TYPE &&
@@ -557,7 +528,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                     it.parameterTypes[0].isAssignableFrom(preferenceClass)
             }
             .toList()
-
         for (method in candidates) {
             runCatching {
                 method.isAccessible = true
@@ -570,21 +540,15 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
         return false
     }
 
-    /**
-     * Removes a single Preference in-place from PreferenceGroup without replacing the PreferenceScreen
-     * or RecyclerView adapter, preserving scroll position natively.
-     */
     private fun Any.detachPreference(entry: Any, preferenceClass: Class<*>): Boolean {
         val beforeChildren = preferenceChildren(preferenceClass).orEmpty()
         if (entry !in beforeChildren) return true
-
         removePreferenceMethods[javaClass]?.let { cached ->
             runCatching { cached.invoke(this, entry) }
             if (entry !in preferenceChildren(preferenceClass).orEmpty()) {
                 return true
             }
         }
-
         val candidates = javaClass.methodsInHierarchy()
             .filter {
                 !Modifier.isStatic(it.modifiers) &&
@@ -595,7 +559,6 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             }
             .sortedBy { if (it.returnType == java.lang.Boolean.TYPE) 0 else 1 }
             .toList()
-
         for (method in candidates) {
             runCatching {
                 method.isAccessible = true

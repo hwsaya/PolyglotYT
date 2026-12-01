@@ -12,14 +12,6 @@ import java.util.ArrayDeque
 import java.util.Locale
 import kotlin.math.abs
 
-/**
- * Demand-driven sliding-window translation scheduler.
- *
- * Decouples all session lifecycle, new-video detection, cold-start probing,
- * debounce, seek settle protection, prefetch windowing, failure cooldown,
- * hot config reload, and cancellation logic from YouTube hook code so upstream
- * hook updates merge cleanly.
- */
 object TranslationScheduler {
     private const val TAG = "TranslationScheduler"
     private const val AUTO_LANGUAGE = "auto"
@@ -105,10 +97,6 @@ object TranslationScheduler {
         var failureCount: Int = 0
     }
 
-    /**
-     * Called when YouTube builds a subtitle timeline.
-     * Only indexes and chunks cues locally — dispatches ZERO network requests until captions render.
-     */
     fun onTimelineObserved(
         cues: List<CaptionCue>,
         session: CaptionSession,
@@ -140,10 +128,6 @@ object TranslationScheduler {
         }
     }
 
-    /**
-     * Called when YouTube pushes live/overlay cues (e.g. Shorts, live streams, rolling ASR).
-     * Returns the number of genuinely new cues observed (for clean logging without duplicate spam).
-     */
     fun onOverlayObserved(
         cues: List<CaptionCue>,
         session: CaptionSession,
@@ -165,7 +149,7 @@ object TranslationScheduler {
         synchronized(lock) {
             sessionRef = session
             refreshCallback = onTranslated
-            // When a timeline is present, sliding window drives everything.
+
             if (chunks.isNotEmpty()) return 0
             val newlyObserved = session.observeNewCues(cues)
             newCueCount = newlyObserved.size
@@ -204,10 +188,6 @@ object TranslationScheduler {
         return newCueCount
     }
 
-    /**
-     * Called when YouTube actually renders a caption line on screen.
-     * Drives cold-start probing, debounce unlocking, seek settle protection, and sliding-window prefetching.
-     */
     fun onRenderedText(
         normalizedText: String,
         session: CaptionSession,
@@ -233,8 +213,7 @@ object TranslationScheduler {
             sessionRef = session
             refreshCallback = onTranslated
             if (chunks.isEmpty()) return
-            // Guard against ambiguous repeated short lines (e.g. "Okay.", "Yeah.") pulling
-            // playbackMs back toward an old position while waiting for a seek to settle.
+
             if (isSeeking && (cueIndexByText[normalizedText]?.size ?: 0) > 1) {
                 return
             }
@@ -273,8 +252,7 @@ object TranslationScheduler {
                             "waiting ${SEEK_SETTLE_DELAY_MS}ms to settle",
                     )
                 } else if (!isSameCue && !isNormalAdvance) {
-                    // Only reset the settle timer while the user is still scrubbing/jumping;
-                    // normal sequential playback after release lets the existing timer fire on time.
+
                     scheduleSeekSettleLocked(generation = sessionGeneration)
                 }
                 return
@@ -339,10 +317,6 @@ object TranslationScheduler {
         }
     }
 
-    /**
-     * Hot-reloads active video session when user changes model, prompts, mode, language,
-     * temperature, batch size, or switches quick presets — takes effect immediately upon returning to player.
-     */
     fun onConfigChanged() {
         synchronized(lock) {
             cancelDebounceLocked()
@@ -367,7 +341,6 @@ object TranslationScheduler {
         }
     }
 
-    /** Called when YouTube reports a caption track change or CC off. */
     fun onCaptionTrackChanged(languageChanged: Boolean, disabled: Boolean) {
         synchronized(lock) {
             if (disabled) {
@@ -384,7 +357,6 @@ object TranslationScheduler {
         }
     }
 
-    /** Called when the user toggles the PolyglotYT enable switch or player quick button. */
     fun onEnabledChanged(enabled: Boolean) {
         synchronized(lock) {
             if (!enabled) {
@@ -394,7 +366,6 @@ object TranslationScheduler {
         }
     }
 
-    /** Called by Application.ActivityLifecycleCallbacks when YouTube enters/leaves background. */
     fun onAppBackgroundChanged(inBackground: Boolean) {
         isInBackground = inBackground
         if (inBackground) {
@@ -511,8 +482,7 @@ object TranslationScheduler {
                     findChunkIndexForPlaybackLocked(playbackMs)
                 }
                 if (targetChunkIdx < 0) return@Runnable
-                // User actively sought and settled at a destination; unlock warmup immediately
-                // instead of waiting out the initial cold-start debounce.
+
                 if (!warmupUnlocked) {
                     warmupUnlocked = true
                     cancelDebounceLocked()
@@ -822,13 +792,13 @@ object TranslationScheduler {
             return closestCueIndexLocked(indices, nearMs)
         }
         if (timelineCues.isEmpty()) return -1
-        // Fast path: check a local window around the current playback position first.
+
         val anchorIdx = estimateCueIndexByTimeLocked(nearMs)
         val localStart = maxOf(0, anchorIdx - LOCAL_FALLBACK_WINDOW_RADIUS)
         val localEnd = minOf(timelineCues.lastIndex, anchorIdx + LOCAL_FALLBACK_WINDOW_RADIUS)
         val localMatch = findSubstringMatchInRangeLocked(normalizedText, nearMs, localStart, localEnd)
         if (localMatch >= 0) return localMatch
-        // Fallback: full timeline scan (e.g. after user seeks far away).
+
         return findSubstringMatchInRangeLocked(normalizedText, nearMs, 0, timelineCues.lastIndex)
     }
 

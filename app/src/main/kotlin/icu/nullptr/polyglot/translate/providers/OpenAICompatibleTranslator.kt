@@ -1,6 +1,7 @@
 package icu.nullptr.polyglot.translate.providers
 
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import icu.nullptr.polyglot.core.ConfigManager
@@ -24,9 +25,7 @@ object OpenAICompatibleTranslator : Translator {
     const val DEFAULT_MODEL = "gpt-4o-mini"
     val THINK_BLOCK = Regex("^<think>[\\s\\S]*?</think>")
     private const val CONNECT_TIMEOUT_MS = 10_000
-
-    private const val BATCH_FORMAT_RULES =
-        "Reply ONLY with a JSON object mapping each line number to its translation, e.g. {\"1\":\"...\"}. No markdown or explanations."
+    private val lineKeyRegex = Regex("^\\s*(?:(?:line|item|no\\.?|#)\\s*[_:-]?\\s*)?(\\d+)\\s*[.):：]?\\s*$", RegexOption.IGNORE_CASE)
 
     override fun translate(request: TranslationRequest): TranslationResult {
         val matchedGlossary = GlossaryManager.matchForTexts(request.texts)
@@ -63,11 +62,9 @@ object OpenAICompatibleTranslator : Translator {
             DegradeNotifier.notifyApiKeyMissing()
             throw IllegalArgumentException("OpenAI-compatible API key is not configured")
         }
-
         val readTimeoutMs = request.timeoutMs.coerceAtLeast(TranslationManager.MIN_TIMEOUT_MS)
         val connection = URL(module.config.openAiEndpoint.ifBlank { DEFAULT_ENDPOINT })
             .openConnection() as HttpURLConnection
-
         return connection.useTracked(request.generation) { conn ->
             conn.requestMethod = "POST"
             conn.doOutput = true
@@ -76,11 +73,15 @@ object OpenAICompatibleTranslator : Translator {
             conn.setRequestProperty("Accept", "application/json")
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
-
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             conn.readResponseBodyOrThrow("OpenAI-compatible translate")
         }
     }
+
+    private fun batchFormatRules(lineCount: Int): String =
+        "Reply ONLY with a JSON object containing ALL $lineCount keys from \"1\" to \"$lineCount\", " +
+            "mapping each line number 1-to-1 to its translation, e.g. {\"1\":\"...\"}. " +
+            "Do NOT merge adjacent lines, do NOT skip any line number, and output no markdown or explanations."
 
     private fun buildBatchRequestBody(request: TranslationRequest, glossary: List<GlossaryEntry>): String {
         val prompt = buildString {
@@ -91,7 +92,7 @@ object OpenAICompatibleTranslator : Translator {
                     .trim(),
             )
             append('\n')
-            append(BATCH_FORMAT_RULES)
+            append(batchFormatRules(request.texts.size))
             if (glossary.isNotEmpty()) {
                 append("\n\n[Glossary - use these exact translations]\n")
                 glossary.forEach { append(it.source).append(" -> ").append(it.target).append('\n') }
@@ -111,7 +112,6 @@ object OpenAICompatibleTranslator : Translator {
                 request.contextAfter.forEach { append(it).append('\n') }
             }
         }.trimEnd()
-
         return buildChatCompletionJson(
             systemPrompt = module.config.openAiSystemPrompt.ifBlank { PromptDefaults.SYSTEM },
             userPrompt = prompt,
@@ -139,7 +139,6 @@ object OpenAICompatibleTranslator : Translator {
         val userPrompt = withGlossary
             .replace("{{to}}", request.targetLanguage)
             .replace("{{origin}}", text)
-
         return buildChatCompletionJson(systemPrompt = systemPrompt, userPrompt = userPrompt)
     }
 
@@ -158,7 +157,6 @@ object OpenAICompatibleTranslator : Translator {
                 },
             )
         }
-
         return JsonObject().apply {
             addProperty("model", module.config.openAiModel.ifBlank { DEFAULT_MODEL })
             parseOptionalTemperature()?.let { addProperty("temperature", it) }
@@ -204,18 +202,62 @@ object OpenAICompatibleTranslator : Translator {
 
     private fun parseBatchTranslation(body: String, expected: Int): List<String> {
         val content = parseTranslation(body, lineCount = expected)
-        val start = content.indexOf('{')
-        val end = content.lastIndexOf('}')
-        require(start >= 0 && end > start) { "Batch translation response contains no JSON object" }
-
-        val json = JsonParser.parseString(content.substring(start, end + 1)).asJsonObject
-        val result = List(expected) { index ->
-            val element = json.get((index + 1).toString())
-            if (element != null && element.isJsonPrimitive) element.asString.trim() else ""
+        val objStart = content.indexOf('{')
+        val objEnd = content.lastIndexOf('}')
+        if (objStart >= 0 && objEnd > objStart) {
+            val parsedObj = runCatching {
+                JsonParser.parseString(content.substring(objStart, objEnd + 1))
+            }.getOrNull()
+            if (parsedObj != null && parsedObj.isJsonObject) {
+                val result = extractLinesFromElement(parsedObj.asJsonObject, expected)
+                if (result.any { it.isNotBlank() }) return result
+            }
         }
-        require(result.any { it.isNotBlank() }) { "Batch translation response is empty" }
-        return result
+        val arrStart = content.indexOf('[')
+        val arrEnd = content.lastIndexOf(']')
+        if (arrStart >= 0 && arrEnd > arrStart) {
+            val parsedArr = runCatching {
+                JsonParser.parseString(content.substring(arrStart, arrEnd + 1))
+            }.getOrNull()
+            if (parsedArr != null && parsedArr.isJsonArray) {
+                val result = extractLinesFromArray(parsedArr.asJsonArray, expected)
+                if (result.any { it.isNotBlank() }) return result
+            }
+        }
+        throw IllegalArgumentException("Batch translation response contains no valid JSON")
     }
+
+    private fun extractLinesFromElement(obj: JsonObject, expected: Int): List<String> {
+        val mapped = MutableList(expected) { "" }
+        for ((key, value) in obj.entrySet()) {
+            if (!value.isJsonPrimitive) continue
+            val lineNum = extractLineNumber(key) ?: continue
+            if (lineNum in 1..expected) {
+                val text = value.asString.trim()
+                if (text.isNotBlank() && mapped[lineNum - 1].isBlank()) {
+                    mapped[lineNum - 1] = text
+                }
+            }
+        }
+        if (mapped.any { it.isNotBlank() }) return mapped
+        if (obj.size() == 1) {
+            val nested: JsonElement = obj.entrySet().first().value
+            if (nested.isJsonObject) return extractLinesFromElement(nested.asJsonObject, expected)
+            if (nested.isJsonArray) return extractLinesFromArray(nested.asJsonArray, expected)
+        }
+        return mapped
+    }
+
+    private fun extractLinesFromArray(array: JsonArray, expected: Int): List<String> {
+        if (array.size() != expected) return List(expected) { "" }
+        return List(expected) { index ->
+            val el = array[index]
+            if (el != null && el.isJsonPrimitive) el.asString.trim() else ""
+        }
+    }
+
+    private fun extractLineNumber(key: String): Int? =
+        lineKeyRegex.matchEntire(key)?.groupValues?.getOrNull(1)?.toIntOrNull()
 
     private fun parseTranslation(body: String, lineCount: Int): String {
         val root = JsonParser.parseString(body).asJsonObject

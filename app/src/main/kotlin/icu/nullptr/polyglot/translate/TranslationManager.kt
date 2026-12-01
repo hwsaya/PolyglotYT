@@ -20,20 +20,17 @@ object TranslationManager {
     const val TAG = "TranslationManager"
     const val MIN_TIMEOUT_MS = 5_000
     const val BASE_RETRY_DELAY_MS = 750L
-    private const val MAX_MINI_BATCH_RETRY_LINES = 4
 
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val activeConnections = ConcurrentHashMap<HttpURLConnection, Long>()
     private val currentGeneration = AtomicLong(0L)
 
-    // Converged to 2 dedicated translation threads plus a lightweight background cancel worker.
     private val urgentExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Urgent"))
     private val prefetchExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Prefetch"))
     private val cancelExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Cancel"))
 
     fun supportsBatching(): Boolean = translator() === OpenAICompatibleTranslator
 
-    /** Cancels all stale generations and disconnects any in-flight HTTP requests off the main thread. */
     fun cancelAll(newGeneration: Long) {
         currentGeneration.set(newGeneration)
         inFlight.clear()
@@ -118,11 +115,8 @@ object TranslationManager {
                     missed.add(original)
                 }
             }
-            // Recover missed lines: mini-batch for 1..4 missed; degrade to single-line for >4 or still missed.
             val stillMissed = ArrayList<String>()
-            if (missed.isNotEmpty() && missed.size <= MAX_MINI_BATCH_RETRY_LINES &&
-                isGenerationActive(generation) && !TokenUsageTracker.isDailyBudgetExceeded()
-            ) {
+            if (missed.size >= 2 && isGenerationActive(generation) && !TokenUsageTracker.isDailyBudgetExceeded()) {
                 runCatching {
                     val retryResults = translateBatchOnce(
                         texts = missed,
@@ -148,10 +142,9 @@ object TranslationManager {
                     logW(TAG, "Missed-line mini-batch retry failed, lines=${missed.size}", e)
                     stillMissed.addAll(missed)
                 }
-            } else if (missed.size > MAX_MINI_BATCH_RETRY_LINES) {
+            } else if (missed.size == 1) {
                 stillMissed.addAll(missed)
             }
-            // Degrade to single-line fallback so missed lines are never silently dropped.
             if (stillMissed.isNotEmpty() && isGenerationActive(generation) &&
                 !TokenUsageTracker.isDailyBudgetExceeded()
             ) {
@@ -297,7 +290,6 @@ object TranslationManager {
                 var succeeded = false
                 try {
                     if (!isGenerationActive(generation)) return@execute
-                    // 1. Check local SQLite cache first (zero token cost, works even if over daily budget).
                     val cached = TranslationCache.getBatch(normalizedSource, targetLanguage, claimed)
                     if (cached.isNotEmpty()) {
                         TokenUsageTracker.recordCacheHits(cached.size)
@@ -313,14 +305,12 @@ object TranslationManager {
                         return@execute
                     }
                     if (!isGenerationActive(generation)) return@execute
-                    // 2. Enforce daily token budget before making any API call.
                     if (TokenUsageTracker.isDailyBudgetExceeded()) {
                         DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
                         logD(TAG, "Daily token budget exceeded; skipped API request ($context)")
                         succeeded = true
                         return@execute
                     }
-                    // 3. Run provider-specific batch or single-line translation for uncached lines.
                     succeeded = translateUncached(normalizedSource, uncached)
                 } catch (e: Throwable) {
                     if (isGenerationActive(generation)) {

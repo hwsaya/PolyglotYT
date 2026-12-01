@@ -8,14 +8,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Tracks real API token usage (from OpenAI-compatible response `usage` objects)
- * and local SQLite cache hit counts across both Today and All-Time windows.
- */
 object TokenUsageTracker {
     private const val TAG = "TokenUsage"
     private const val MMKV_ID = "polyglot_token_stats"
-
     private const val KEY_TODAY_DATE = "today_date"
     private const val KEY_TODAY_REQUESTS = "today_requests"
     private const val KEY_TODAY_PROMPT = "today_prompt"
@@ -23,7 +18,6 @@ object TokenUsageTracker {
     private const val KEY_TODAY_TOTAL = "today_total"
     private const val KEY_TODAY_CACHED = "today_cached"
     private const val KEY_TODAY_CACHE_HITS = "today_cache_hits"
-
     private const val KEY_TOTAL_REQUESTS = "total_requests"
     private const val KEY_TOTAL_PROMPT = "total_prompt"
     private const val KEY_TOTAL_COMPLETION = "total_completion"
@@ -74,7 +68,6 @@ object TokenUsageTracker {
             ?: 0L
         val deepSeekCached = usage.getLongOrZero("prompt_cache_hit_tokens")
         val cachedPrompt = maxOf(cachedDetails, deepSeekCached)
-
         if (total <= 0L && prompt <= 0L && completion <= 0L) return
         recordApiUsage(
             promptTokens = prompt,
@@ -95,20 +88,17 @@ object TokenUsageTracker {
         synchronized(lock) {
             val store = kv() ?: return
             rolloverTodayLocked(store)
-
             store.addLong(KEY_TODAY_REQUESTS, 1L)
             store.addLong(KEY_TODAY_PROMPT, promptTokens)
             store.addLong(KEY_TODAY_COMPLETION, completionTokens)
             store.addLong(KEY_TODAY_TOTAL, totalTokens)
             store.addLong(KEY_TODAY_CACHED, cachedPromptTokens)
-
             store.addLong(KEY_TOTAL_REQUESTS, 1L)
             store.addLong(KEY_TOTAL_PROMPT, promptTokens)
             store.addLong(KEY_TOTAL_COMPLETION, completionTokens)
             store.addLong(KEY_TOTAL_TOTAL, totalTokens)
             store.addLong(KEY_TOTAL_CACHED, cachedPromptTokens)
         }
-
         logI(
             TAG,
             "API usage: lines=$lineCount, in=$promptTokens (cached=$cachedPromptTokens), " +
@@ -135,7 +125,6 @@ object TokenUsageTracker {
                 total = UsageCounters(0, 0, 0, 0, 0, 0),
             )
             rolloverTodayLocked(store)
-
             return UsageSnapshot(
                 todayDate = todayStr,
                 today = UsageCounters(
@@ -175,7 +164,6 @@ object TokenUsageTracker {
         val today = currentDateString()
         val saved = store.decodeString(KEY_TODAY_DATE, "")
         if (saved == today) return
-
         store.encode(KEY_TODAY_DATE, today)
         store.encode(KEY_TODAY_REQUESTS, 0L)
         store.encode(KEY_TODAY_PROMPT, 0L)

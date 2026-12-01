@@ -9,18 +9,10 @@ import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.FileLogger
 import java.util.Locale
 
-/** Built-in compact prompts and formatting helpers for OpenAI-compatible translation. */
 object PromptDefaults {
     const val SYSTEM = "You are a professional subtitle translator."
-
-    /** Single-line prompt. Placeholders: {{to}} {{origin}} {{context}} */
     const val USER = "Translate this subtitle into {{to}}. Keep it concise and natural. " +
         "If translation is unnecessary, return the original text. Output ONLY the translation:\n\n{{origin}}"
-
-    /**
-     * Compact batch prompt. Placeholder: {{to}}.
-     * The JSON reply format rules and numbered lines are appended by the module.
-     */
     const val BATCH = "Translate the numbered subtitle lines into {{to}}. " +
         "Use neighbouring lines to resolve pronouns and terminology, keep each line concise and natural, " +
         "and return unchanged if no translation is needed."

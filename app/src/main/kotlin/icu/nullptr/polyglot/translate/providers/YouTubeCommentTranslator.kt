@@ -18,7 +18,6 @@ import java.net.URLEncoder
 import java.util.Base64
 import java.util.Locale
 
-/** Uses the same Innertube action as YouTube's "Translate comment" button. */
 object YouTubeCommentTranslator : Translator {
     const val ENDPOINT =
         "https://youtubei.googleapis.com/youtubei/v1/comment/perform_comment_action?prettyPrint=false"
@@ -39,7 +38,6 @@ object YouTubeCommentTranslator : Translator {
             return translateOne(text, request)
         } catch (originalError: InvalidArgumentException) {
             var previousError: Exception = originalError
-
             val normalizedText = normalizeRejectedPunctuation(text)
             if (normalizedText != text) {
                 try {
@@ -51,7 +49,6 @@ object YouTubeCommentTranslator : Translator {
                     previousError = normalizedError
                 }
             }
-
             try {
                 val markedTranslation = translateOne(RETRY_MARKER_PREFIX + normalizedText, request)
                 val marker = RETRY_MARKER.find(markedTranslation)
@@ -63,7 +60,6 @@ object YouTubeCommentTranslator : Translator {
                 markedError.addSuppressed(previousError)
                 previousError = markedError
             }
-
             val sanitizedText = sanitizeForCommentTranslation(normalizedText)
             if (sanitizedText == normalizedText) {
                 throw IllegalStateException(
@@ -74,7 +70,6 @@ object YouTubeCommentTranslator : Translator {
             if (sanitizedText.isBlank()) {
                 return text
             }
-
             try {
                 return translateOne(sanitizedText, request).also {
                     logD(TAG, "YouTube translation succeeded after Unicode sanitization, length=${text.length}")
@@ -103,11 +98,9 @@ object YouTubeCommentTranslator : Translator {
                 "com.google.android.youtube/$clientVersion " +
                     "(Linux; U; Android ${Build.VERSION.RELEASE}) gzip",
             )
-
             conn.outputStream.use { stream ->
                 stream.write(buildRequestBody(text, request.targetLanguage).toByteArray(Charsets.UTF_8))
             }
-
             val body = conn.readBodyOrThrow()
             parseTranslation(body)
         }
@@ -171,7 +164,6 @@ object YouTubeCommentTranslator : Translator {
             ?.get("mutations")
             ?.asJsonArray
             ?: throw IllegalStateException("YouTube comment translation response contained no mutations")
-
         for (mutation in mutations) {
             val content = mutation.asJsonObject["payload"]
                 ?.asJsonObject
@@ -194,7 +186,6 @@ object YouTubeCommentTranslator : Translator {
         if (statusCode in 200..299) {
             return inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         }
-
         val errorBody = errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         if (statusCode == HttpURLConnection.HTTP_BAD_REQUEST &&
             errorBody.contains(INVALID_ARGUMENT_MESSAGE, ignoreCase = true)
@@ -209,7 +200,6 @@ object YouTubeCommentTranslator : Translator {
         )
     }
 
-    /** Mirrors YouTube.js' fallback for characters rejected by the comment action. */
     private fun sanitizeForCommentTranslation(text: String): String =
         text.replace(UNSUPPORTED_INPUT_CHARACTERS, "")
             .replace(WHITESPACE, " ")

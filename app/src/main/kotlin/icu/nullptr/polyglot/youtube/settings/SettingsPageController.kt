@@ -21,16 +21,11 @@ internal class SettingsPageController(
         val context = adapter.contextOrNull(rootScreen) ?: return
         val resourceEntryName = context.resourceEntryName(resourceId) ?: return
         if (resourceEntryName !in MAIN_SETTINGS_RESOURCES) return
-
         runCatching {
             val classLoader = rootScreen.javaClass.classLoader ?: module.hostClassLoader
             val classes = adapter.classesFor(classLoader)
             val activity = context.activityOrNull()
-
-            // Match by Activity rather than Fragment identity because YouTube's async settings
-            // reload often recreates the Fragment instance inside the same SettingsActivity.
             val activePage = activity?.let { activePagesByActivity[it] }
-
             fun createPage(): NativeSettingsPage =
                 NativeSettingsPage(
                     fragment = fragment,
@@ -41,9 +36,7 @@ internal class SettingsPageController(
                     controller = this,
                     activity = activity,
                 )
-
             val page = activePage ?: createPage()
-
             val existingEntry = adapter.findPreferenceWithKey(rootScreen, ENTRY_KEY, classes)
             if (existingEntry != null) {
                 nativePages[existingEntry] = page
@@ -61,7 +54,6 @@ internal class SettingsPageController(
                 )
                 adapter.prepareOrderForTop(entry, context, classes.preference)
                 activity?.let { installBackHookForActivity(it) }
-
                 if (adapter.addPreference(rootScreen, entry, classes.preference)) {
                     nativePages[entry] = page
                     logD(TAG, "Injected native settings entry into $resourceEntryName")
@@ -69,7 +61,6 @@ internal class SettingsPageController(
                     logW(TAG, "Unable to add native settings entry into $resourceEntryName")
                 }
             }
-
             if (activePage != null) {
                 activePage.onHostRootReloaded(fragment, rootScreen)
                 logD(TAG, "Rebound active PolyglotYT settings page across host root reload in $resourceEntryName")
@@ -83,12 +74,10 @@ internal class SettingsPageController(
         clickHandlers[preference]?.let { handler ->
             return handler()
         }
-
         nativePages[preference]?.let { page ->
             page.open()
             return true
         }
-
         return false
     }
 
@@ -111,7 +100,6 @@ internal class SettingsPageController(
                 return
             }
         }
-
         hookActivityBackMethod(activityClass)
         hookActivityFinishMethod(activityClass)
     }
@@ -126,7 +114,6 @@ internal class SettingsPageController(
             logW(TAG, "Unable to find settings activity back method")
             return
         }
-
         method.isAccessible = true
         hook(method) { chain ->
             val handled = (chain.thisObject as? Activity)
@@ -135,7 +122,6 @@ internal class SettingsPageController(
             if (handled) return@hook null
             chain.proceed()
         }
-
         logD(TAG, "Hooked settings activity back method: ${method.shortName()}")
     }
 
@@ -149,7 +135,6 @@ internal class SettingsPageController(
             logW(TAG, "Unable to find settings activity finish method")
             return
         }
-
         method.isAccessible = true
         hook(method) { chain ->
             val handled = (chain.thisObject as? Activity)
@@ -158,14 +143,12 @@ internal class SettingsPageController(
             if (handled) return@hook null
             chain.proceed()
         }
-
         logD(TAG, "Hooked settings activity finish method: ${method.shortName()}")
     }
 
     private fun handleActivityBack(activity: Activity, source: String): Boolean {
         val page = activePagesByActivity[activity] ?: return false
         if (!page.navigateBack()) return false
-
         logI(TAG, "Handled PolyglotYT native settings $source")
         return true
     }

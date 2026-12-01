@@ -20,9 +20,7 @@ object TranslationCache {
     private const val MAX_ENTRIES = 10_000
     private const val PRUNE_TARGET = 9_000
     private const val PRUNE_CHECK_INTERVAL = 100
-
     private val whitespaceRegex = Regex("\\s+")
-    // Strips trailing non-question punctuation while strictly preserving '?' / '？' to keep question tone accurate.
     private val trailingNonQuestionPunct = Regex("[.,!;:\\u2026。，！；：]+$")
 
     private val lock = Any()
@@ -75,7 +73,6 @@ object TranslationCache {
     ): String? {
         if (!module.config.localCacheEnabled || normalizedText.isBlank()) return null
         val key = buildKey(sourceLanguage, targetLanguage, normalizedText)
-
         synchronized(lock) {
             val database = db ?: return null
             return runCatching {
@@ -117,7 +114,6 @@ object TranslationCache {
             }
         }
         if (keyToTexts.isEmpty()) return emptyMap()
-
         val result = LinkedHashMap<String, String>()
         val hitKeys = ArrayList<String>()
         synchronized(lock) {
@@ -173,7 +169,6 @@ object TranslationCache {
         if (normalizedText.isBlank() || translated.isBlank()) return
         val key = buildKey(sourceLanguage, targetLanguage, normalizedText)
         val now = System.currentTimeMillis()
-
         synchronized(lock) {
             val database = db ?: return
             runCatching {
@@ -235,19 +230,11 @@ object TranslationCache {
         logD(TAG, "Pruned $toDelete old translation cache entries")
     }
 
-    /**
-     * Normalizes text solely for cache-key lookup: lowercase, collapse whitespace,
-     * strip trailing non-question punctuation while keeping '?' / '？' intact.
-     */
     internal fun normalizeForCacheKey(text: String): String {
         val collapsed = text.trim().replace(whitespaceRegex, " ").lowercase(Locale.ROOT)
         return collapsed.replace(trailingNonQuestionPunct, "").trim()
     }
 
-    /**
-     * Includes provider, model, translation mode, active prompts, temperature, and active glossary
-     * in the cache key so changing any of them automatically invalidates old cached translations.
-     */
     private fun buildKey(
         sourceLanguage: String,
         targetLanguage: String,

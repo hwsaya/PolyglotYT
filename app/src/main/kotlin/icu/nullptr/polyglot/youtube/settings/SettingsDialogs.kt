@@ -24,10 +24,6 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
-/**
- * Handles all dialogs and action triggers for [NativeSettingsPage],
- * keeping screen lifecycle and host reload logic clean and focused.
- */
 internal class SettingsDialogs(
     private val dialogContextProvider: () -> Context,
     private val mainHandler: Handler,

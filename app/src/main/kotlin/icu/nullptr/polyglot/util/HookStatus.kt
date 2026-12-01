@@ -4,10 +4,6 @@ import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.module
 import java.util.concurrent.CopyOnWriteArrayList
 
-/**
- * Records startup Hook installation status so the settings page can surface a non-blocking
- * warning banner whenever a YouTube update breaks one or more hooks.
- */
 object HookStatus {
     data class Entry(
         val name: String,

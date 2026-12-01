@@ -13,9 +13,6 @@ import icu.nullptr.polyglot.util.DegradeNotifier
 import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.HookStatus
 
-/**
- * Custom settings nodes & 4-subscreen hierarchy kept in a separate file from SettingsTree.kt.
- */
 internal object CustomSettingsNodes {
     private const val MULTILINE_INPUT_TYPE =
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -45,7 +42,6 @@ internal object CustomSettingsNodes {
             ),
         )
 
-    /** Sub-screen 1: Translation Service (provider, credentials, presets, connectivity, timeout/retries). */
     fun serviceScreen(): SettingsScreenNode =
         SettingsScreenNode(
             key = "$ENTRY_KEY.screen_service",
@@ -197,7 +193,6 @@ internal object CustomSettingsNodes {
             ),
         )
 
-    /** Sub-screen 2: Translation Settings (language, subtitle style, batch/window, prompts, glossary). */
     fun translationScreen(): SettingsScreenNode =
         SettingsScreenNode(
             key = "$ENTRY_KEY.screen_translation",
@@ -491,7 +486,6 @@ internal object CustomSettingsNodes {
             ),
         )
 
-    /** Sub-screen 3: Cache & Token Usage. */
     fun cacheUsageScreen(): SettingsScreenNode =
         SettingsScreenNode(
             key = "$ENTRY_KEY.screen_cache_usage",
@@ -538,7 +532,6 @@ internal object CustomSettingsNodes {
             ),
         )
 
-    /** Sub-screen 4: Diagnostics & Tools (config backup/restore, debug logs). */
     fun diagnosticsScreen(): SettingsScreenNode =
         SettingsScreenNode(
             key = "$ENTRY_KEY.screen_diagnostics",

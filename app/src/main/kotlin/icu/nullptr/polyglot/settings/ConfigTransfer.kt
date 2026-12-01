@@ -31,10 +31,6 @@ data class OpenAiPreset(
     val temperature: String,
 )
 
-/**
- * Handles JSON configuration backup/restore (including glossary, budget, bilingual style, and presets)
- * and 3-slot OpenAI quick presets.
- */
 object ConfigTransfer {
     const val PRESET_SLOT_COUNT = 3
     private const val TAG = "ConfigTransfer"
@@ -140,11 +136,6 @@ object ConfigTransfer {
         module.config.openAiPresetsJson = array.toString()
     }
 
-    /**
-     * Serializes configuration to JSON.
-     * When [includeSecrets] is false (default), API keys are omitted from both root fields and presets
-     * so the exported JSON can be shared safely.
-     */
     fun exportJsonString(includeSecrets: Boolean = false): String {
         val cfg = module.config
         val root = JsonObject().apply {
@@ -207,9 +198,6 @@ object ConfigTransfer {
             }
         }.getOrNull()
 
-    /**
-     * Copies JSON to clipboard AND saves a backup file to Download/.
-     */
     fun exportToClipboardAndDownloads(
         context: Context,
         includeSecrets: Boolean = false,
@@ -311,10 +299,6 @@ object ConfigTransfer {
             applied
         }
 
-    /**
-     * Preserves local preset API keys when importing a safe-exported JSON that omitted "apiKey"
-     * for the same slot and endpoint.
-     */
     private fun mergeImportedPresets(incoming: JsonArray): JsonArray {
         val existingBySlot = loadPresets()
         return JsonArray().apply {

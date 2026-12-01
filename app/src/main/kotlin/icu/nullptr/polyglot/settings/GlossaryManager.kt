@@ -8,11 +8,6 @@ data class GlossaryEntry(
     val target: String,
 )
 
-/**
- * Lightweight user-defined glossary ("source=target" per line).
- * Matches only terms present in the current batch to avoid spending tokens on unused entries,
- * and applies safe word-boundary fallback replacement if the model left an ASCII term untranslated.
- */
 object GlossaryManager {
     private val asciiWordRegex = Regex("^[A-Za-z0-9_\\- ]+$")
 
@@ -41,7 +36,6 @@ object GlossaryManager {
         return parseEntries()
     }
 
-    /** Returns only glossary entries that actually appear in [texts] (zero overhead if none match). */
     fun matchForTexts(texts: List<String>): List<GlossaryEntry> {
         val entries = activeEntries()
         if (entries.isEmpty() || texts.isEmpty()) return emptyList()
@@ -57,10 +51,6 @@ object GlossaryManager {
         }
     }
 
-    /**
-     * Safe post-translation fallback: only replaces an English/ASCII source term if the model
-     * left it verbatim in the output (never mutates already-translated CJK text).
-     */
     fun applyPostFallback(translated: String, matchedEntries: List<GlossaryEntry>): String {
         if (translated.isBlank() || matchedEntries.isEmpty()) return translated
         var output = translated
@@ -75,7 +65,6 @@ object GlossaryManager {
         return output
     }
 
-    /** Returns a normalized string representing the active glossary for cache-key fingerprinting. */
     fun fingerprintSource(): String {
         if (!module.config.glossaryEnabled) return ""
         val entries = parseEntries()

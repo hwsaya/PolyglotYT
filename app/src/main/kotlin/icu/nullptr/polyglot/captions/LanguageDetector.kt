@@ -2,18 +2,13 @@ package icu.nullptr.polyglot.captions
 
 import java.util.Locale
 
-/**
- * Lightweight, zero-dependency local subtitle language detector used strictly as a fallback
- * when YouTube caption track metadata cannot identify the source language ("auto").
- */
 object LanguageDetector {
-    // Colloquial high-frequency simplified-only Han characters + literary supplements.
+
     private val simplifiedOnlyChars: Set<Char> = (
         "个们来没还会现时间问题让给听见开关" +
             "体国学发对为说话车门乐业龙龟云电广厂义习旧归丽达过这边进远连选际证读课馆头"
         ).toHashSet()
 
-    // Colloquial high-frequency traditional-only Han characters + literary supplements.
     private val traditionalOnlyChars: Set<Char> = (
         "個們來沒還會現時間問題讓給聽見開關" +
             "體國學發對為說話車門樂業龍龜雲電廣廠義習舊歸麗達過這邊進遠連選際證讀課館頭"
@@ -50,10 +45,6 @@ object LanguageDetector {
 
     private const val MIN_LATIN_STOPWORD_HITS = 2
 
-    /**
-     * Detects a normalized language code from subtitle text, or returns null if indeterminate.
-     * Note: Cyrillic script approximates to "ru" (acceptable for skip-language fallback).
-     */
     fun detectFromText(text: String): String? {
         if (text.isBlank()) return null
 
