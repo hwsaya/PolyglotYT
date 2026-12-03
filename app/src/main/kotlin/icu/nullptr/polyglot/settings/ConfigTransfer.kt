@@ -12,15 +12,18 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import icu.nullptr.polyglot.captions.TranslationScheduler
+import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.translate.providers.OpenAICompatibleTranslator
 import icu.nullptr.polyglot.util.logI
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 data class OpenAiPreset(
-    val slot: Int,
+    val id: String,
     val name: String,
     val endpoint: String,
     val apiKey: String,
@@ -29,10 +32,11 @@ data class OpenAiPreset(
     val thinkingOffParams: String,
     val thinkingOnParams: String,
     val temperature: String,
+    val legacySlot: Int = -1,
 )
 
 object ConfigTransfer {
-    const val PRESET_SLOT_COUNT = 3
+    const val MAX_PRESET_COUNT = 20
     private const val TAG = "ConfigTransfer"
     private const val SCHEMA_VERSION = 1
 
@@ -41,40 +45,61 @@ object ConfigTransfer {
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
     }
 
-    fun loadPresets(): List<OpenAiPreset?> {
-        val result = MutableList<OpenAiPreset?>(PRESET_SLOT_COUNT) { null }
+    fun loadPresets(): List<OpenAiPreset> {
         val raw = module.config.openAiPresetsJson
-        if (raw.isBlank()) return result
+        if (raw.isBlank()) return emptyList()
+        val parsed = ArrayList<OpenAiPreset>()
+        val seenIds = HashSet<String>()
         runCatching {
             val array = JsonParser.parseString(raw).asJsonArray
-            for (el in array) {
+            for ((index, el) in array.withIndex()) {
+                if (parsed.size >= MAX_PRESET_COUNT) break
                 if (!el.isJsonObject) continue
                 val obj = el.asJsonObject
-                val slot = obj.optInt("slot", -1)
-                if (slot !in 0 until PRESET_SLOT_COUNT) continue
-                result[slot] = OpenAiPreset(
-                    slot = slot,
-                    name = obj.optString("name"),
-                    endpoint = obj.optString("endpoint"),
-                    apiKey = obj.optString("apiKey"),
-                    model = obj.optString("model"),
-                    thinking = obj.optString("thinking"),
-                    thinkingOffParams = obj.optString("thinkingOffParams"),
-                    thinkingOnParams = obj.optString("thinkingOnParams"),
-                    temperature = obj.optString("temperature"),
+                val legacySlot = obj.optInt("slot", -1)
+                val rawId = obj.optString("id").trim()
+                val baseId = when {
+                    rawId.isNotEmpty() -> rawId
+                    legacySlot >= 0 -> "legacy_slot_$legacySlot"
+                    else -> "legacy_idx_$index"
+                }
+                var uniqueId = baseId
+                var suffix = 1
+                while (!seenIds.add(uniqueId)) {
+                    uniqueId = "${baseId}_${suffix++}"
+                }
+                val model = obj.optString("model")
+                val name = obj.optString("name").trim().ifEmpty {
+                    model.trim().ifEmpty { "Preset ${parsed.size + 1}" }
+                }
+                parsed.add(
+                    OpenAiPreset(
+                        id = uniqueId,
+                        name = name,
+                        endpoint = obj.optString("endpoint"),
+                        apiKey = obj.optString("apiKey"),
+                        model = model,
+                        thinking = obj.optString("thinking"),
+                        thinkingOffParams = obj.optString("thinkingOffParams"),
+                        thinkingOnParams = obj.optString("thinkingOnParams"),
+                        temperature = obj.optString("temperature"),
+                        legacySlot = legacySlot,
+                    ),
                 )
             }
         }
-        return result
+        return parsed
     }
 
-    fun saveCurrentToSlot(slot: Int, customName: String) {
-        if (slot !in 0 until PRESET_SLOT_COUNT) return
-        val cfg = module.config
+    fun addPresetFromCurrent(customName: String): OpenAiPreset? {
         val presets = loadPresets().toMutableList()
-        val label = customName.trim().ifEmpty { cfg.openAiModel.ifBlank { "Preset ${slot + 1}" } }
-        presets[slot] = OpenAiPreset(
-            slot = slot,
+        if (presets.size >= MAX_PRESET_COUNT) return null
+        val cfg = module.config
+        val label = customName.trim().ifEmpty {
+            cfg.openAiModel.trim().ifEmpty { "Preset ${presets.size + 1}" }
+        }
+        val created = OpenAiPreset(
+            id = UUID.randomUUID().toString(),
             name = label,
             endpoint = cfg.openAiEndpoint,
             apiKey = cfg.openAiApiKey,
@@ -84,12 +109,50 @@ object ConfigTransfer {
             thinkingOnParams = cfg.openAiThinkingOnParams,
             temperature = cfg.openAiTemperature,
         )
+        presets.add(created)
         persistPresets(presets)
-        logI(TAG, "Saved OpenAI preset slot ${slot + 1}: name=$label, model=${cfg.openAiModel}")
+        logI(TAG, "Added OpenAI preset: id=${created.id}, name=$label, model=${cfg.openAiModel}")
+        return created
     }
 
-    fun applySlot(slot: Int): OpenAiPreset? {
-        val preset = loadPresets().getOrNull(slot) ?: return null
+    fun overwritePresetWithCurrent(id: String, customName: String? = null): OpenAiPreset? {
+        val presets = loadPresets().toMutableList()
+        val index = presets.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val existing = presets[index]
+        val cfg = module.config
+        val label = customName?.trim()?.ifEmpty { null } ?: existing.name
+        val updated = existing.copy(
+            name = label,
+            endpoint = cfg.openAiEndpoint,
+            apiKey = cfg.openAiApiKey,
+            model = cfg.openAiModel,
+            thinking = cfg.openAiThinking,
+            thinkingOffParams = cfg.openAiThinkingOffParams,
+            thinkingOnParams = cfg.openAiThinkingOnParams,
+            temperature = cfg.openAiTemperature,
+        )
+        presets[index] = updated
+        persistPresets(presets)
+        logI(TAG, "Overwrote OpenAI preset: id=$id, name=$label, model=${cfg.openAiModel}")
+        return updated
+    }
+
+    fun renamePreset(id: String, newName: String): OpenAiPreset? {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return null
+        val presets = loadPresets().toMutableList()
+        val index = presets.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val updated = presets[index].copy(name = trimmed)
+        presets[index] = updated
+        persistPresets(presets)
+        logI(TAG, "Renamed OpenAI preset: id=$id, name=$trimmed")
+        return updated
+    }
+
+    fun applyPreset(id: String): OpenAiPreset? {
+        val preset = loadPresets().firstOrNull { it.id == id } ?: return null
         val cfg = module.config
         cfg.openAiEndpoint = preset.endpoint
         if (preset.apiKey.isNotBlank()) {
@@ -103,25 +166,47 @@ object ConfigTransfer {
         cfg.openAiThinkingOnParams = preset.thinkingOnParams
         cfg.openAiTemperature = preset.temperature
         TranslationScheduler.onConfigChanged()
-        logI(TAG, "Applied OpenAI preset slot ${slot + 1}: name=${preset.name}, model=${preset.model}")
+        logI(TAG, "Applied OpenAI preset: id=$id, name=${preset.name}, model=${preset.model}")
         return preset
     }
 
-    fun clearSlot(slot: Int) {
-        if (slot !in 0 until PRESET_SLOT_COUNT) return
+    fun deletePreset(id: String): OpenAiPreset? {
         val presets = loadPresets().toMutableList()
-        presets[slot] = null
+        val index = presets.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val removed = presets.removeAt(index)
         persistPresets(presets)
-        logI(TAG, "Cleared OpenAI preset slot ${slot + 1}")
+        logI(TAG, "Deleted OpenAI preset: id=$id, name=${removed.name}")
+        return removed
     }
 
-    private fun persistPresets(presets: List<OpenAiPreset?>) {
+    fun isCurrentPreset(preset: OpenAiPreset): Boolean {
+        val cfg = module.config
+        val currentKey = cfg.openAiApiKey.trim()
+        if (currentKey.isEmpty()) return false
+        val presetKey = preset.apiKey.trim()
+        if (presetKey.isNotEmpty() && presetKey != currentKey) return false
+        return normalizeEndpoint(cfg.openAiEndpoint) == normalizeEndpoint(preset.endpoint) &&
+            cfg.openAiModel.trim() == preset.model.trim() &&
+            normalizeThinking(cfg.openAiThinking) == normalizeThinking(preset.thinking) &&
+            cfg.openAiTemperature.trim() == preset.temperature.trim()
+    }
+
+    private fun normalizeEndpoint(raw: String): String =
+        raw.trim().ifEmpty { OpenAICompatibleTranslator.DEFAULT_ENDPOINT }.trimEnd('/')
+
+    private fun normalizeThinking(raw: String): String =
+        raw.trim().ifEmpty { ConfigManager.THINKING_DEFAULT }
+
+    private fun persistPresets(presets: List<OpenAiPreset>) {
         val array = JsonArray()
-        for (preset in presets) {
-            if (preset == null) continue
+        for (preset in presets.take(MAX_PRESET_COUNT)) {
             array.add(
                 JsonObject().apply {
-                    addProperty("slot", preset.slot)
+                    addProperty("id", preset.id)
+                    if (preset.legacySlot >= 0) {
+                        addProperty("slot", preset.legacySlot)
+                    }
                     addProperty("name", preset.name)
                     addProperty("endpoint", preset.endpoint)
                     addProperty("apiKey", preset.apiKey)
@@ -300,19 +385,40 @@ object ConfigTransfer {
         }
 
     private fun mergeImportedPresets(incoming: JsonArray): JsonArray {
-        val existingBySlot = loadPresets()
+        val existing = loadPresets()
+        val existingById = existing.associateBy { it.id }
+        val existingByLegacySlot = existing.filter { it.legacySlot >= 0 }.associateBy { it.legacySlot }
+        val seenIds = HashSet<String>()
         return JsonArray().apply {
             for (el in incoming) {
+                if (size() >= MAX_PRESET_COUNT) break
                 if (!el.isJsonObject) continue
                 val copy = el.asJsonObject.deepCopy()
-                val slot = copy.optInt("slot", -1)
+                val legacySlot = copy.optInt("slot", -1)
+                val rawId = copy.optString("id").trim()
+                val resolvedId = when {
+                    rawId.isNotEmpty() -> rawId
+                    legacySlot >= 0 -> "legacy_slot_$legacySlot"
+                    else -> UUID.randomUUID().toString()
+                }
+                var uniqueId = resolvedId
+                var suffix = 1
+                while (!seenIds.add(uniqueId)) {
+                    uniqueId = "${resolvedId}_${suffix++}"
+                }
+                copy.addProperty("id", uniqueId)
                 val incomingKey = copy.optString("apiKey")
-                if (incomingKey.isBlank() && slot in 0 until PRESET_SLOT_COUNT) {
-                    val local = existingBySlot[slot]
-                    if (local != null && local.apiKey.isNotBlank() &&
-                        local.endpoint == copy.optString("endpoint")
-                    ) {
-                        copy.addProperty("apiKey", local.apiKey)
+                if (incomingKey.isBlank()) {
+                    val incomingEndpoint = normalizeEndpoint(copy.optString("endpoint"))
+                    val localMatch = existingById[resolvedId]?.takeIf {
+                        it.apiKey.isNotBlank() && normalizeEndpoint(it.endpoint) == incomingEndpoint
+                    } ?: legacySlot.takeIf { it >= 0 }?.let { slot ->
+                        existingByLegacySlot[slot]?.takeIf {
+                            it.apiKey.isNotBlank() && normalizeEndpoint(it.endpoint) == incomingEndpoint
+                        }
+                    }
+                    if (localMatch != null) {
+                        copy.addProperty("apiKey", localMatch.apiKey)
                     }
                 }
                 add(copy)

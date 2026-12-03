@@ -3,18 +3,31 @@ package icu.nullptr.polyglot.youtube.settings
 import android.app.AlertDialog
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Typeface
 import android.os.Handler
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.util.TypedValue
 import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.ConfigTransfer
+import icu.nullptr.polyglot.settings.OpenAiPreset
 import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.translate.ConnectivityTestResult
 import icu.nullptr.polyglot.translate.ConnectivityTester
@@ -22,6 +35,7 @@ import icu.nullptr.polyglot.translate.TokenUsageTracker
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.HookStatus
+import java.net.URL
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
@@ -106,46 +120,172 @@ internal class SettingsDialogs(
     }
 
     private fun openPresetsDialog() {
+        val dialogContext = themedDialogContext()
         val presets = ConfigTransfer.loadPresets()
-        val items = Array<CharSequence>(ConfigTransfer.PRESET_SLOT_COUNT) { idx ->
-            val preset = presets[idx]
-            if (preset == null) {
-                module.res.getString(R.string.preset_slot_empty, idx + 1)
-            } else {
-                module.res.getString(
-                    R.string.preset_slot_filled,
-                    idx + 1,
-                    preset.name,
-                    preset.model.ifBlank { "-" },
+        val isNight = isNightMode(dialogContext)
+        val primaryColor = if (isNight) 0xFFEAEAEA.toInt() else 0xFF1F1F1F.toInt()
+        val secondaryColor = if (isNight) 0xFFA8A8A8.toInt() else 0xFF666666.toInt()
+        val badgeColor = if (isNight) 0xFF8AB4F8.toInt() else 0xFF1A73E8.toInt()
+        val dividerColor = if (isNight) 0x29FFFFFF else 0x1F000000
+
+        val density = dialogContext.resources.displayMetrics.density
+        val padH = (20 * density).roundToInt()
+        val padV = (12 * density).roundToInt()
+        val dividerH = maxOf(1, (1 * density).roundToInt())
+
+        val listContainer = LinearLayout(dialogContext).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (6 * density).roundToInt(), 0, (4 * density).roundToInt())
+        }
+
+        var listDialog: AlertDialog? = null
+
+        if (presets.isEmpty()) {
+            listContainer.addView(
+                TextView(dialogContext).apply {
+                    text = module.res.getString(R.string.presets_dialog_empty_hint)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(secondaryColor)
+                    setPadding(padH, (18 * density).roundToInt(), padH, (18 * density).roundToInt())
+                },
+            )
+        } else {
+            val selectableBg = TypedValue()
+            val hasSelectableBg = dialogContext.theme.resolveAttribute(
+                android.R.attr.selectableItemBackground,
+                selectableBg,
+                true,
+            )
+            presets.forEachIndexed { index, preset ->
+                val row = LinearLayout(dialogContext).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(padH, padV, padH, padV)
+                    isClickable = true
+                    isFocusable = true
+                    if (hasSelectableBg && selectableBg.resourceId != 0) {
+                        setBackgroundResource(selectableBg.resourceId)
+                    }
+                    setOnClickListener {
+                        listDialog?.dismiss()
+                        openPresetActionDialog(preset)
+                    }
+                }
+
+                val titleBuilder = SpannableStringBuilder(preset.name)
+                if (ConfigTransfer.isCurrentPreset(preset)) {
+                    val badge = "  ${module.res.getString(R.string.preset_current_badge)}"
+                    val start = titleBuilder.length
+                    titleBuilder.append(badge)
+                    titleBuilder.setSpan(
+                        ForegroundColorSpan(badgeColor),
+                        start,
+                        titleBuilder.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                    titleBuilder.setSpan(
+                        RelativeSizeSpan(0.82f),
+                        start,
+                        titleBuilder.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                    titleBuilder.setSpan(
+                        StyleSpan(Typeface.BOLD),
+                        start,
+                        titleBuilder.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                }
+
+                val titleView = TextView(dialogContext).apply {
+                    text = titleBuilder
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(primaryColor)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                row.addView(titleView)
+
+                val modelText = preset.model.trim().ifEmpty { "-" }
+                val hostText = extractEndpointHost(preset.endpoint)
+                val subtitleText = if (hostText.isNotEmpty()) "$modelText · $hostText" else modelText
+                val subtitleView = TextView(dialogContext).apply {
+                    text = subtitleText
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setTextColor(secondaryColor)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, (3 * density).roundToInt(), 0, 0)
+                }
+                row.addView(subtitleView)
+
+                listContainer.addView(
+                    row,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
                 )
+
+                if (index < presets.lastIndex) {
+                    val divider = View(dialogContext).apply {
+                        setBackgroundColor(dividerColor)
+                    }
+                    listContainer.addView(
+                        divider,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dividerH,
+                        ).apply {
+                            marginStart = padH
+                            marginEnd = padH
+                        },
+                    )
+                }
             }
         }
-        AlertDialog.Builder(themedDialogContext())
+
+        val scrollView = ScrollView(dialogContext).apply {
+            addView(
+                listContainer,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+
+        listDialog = AlertDialog.Builder(dialogContext)
             .setTitle(module.res.getString(R.string.openai_presets_title))
-            .setItems(items) { _, slot ->
-                openPresetSlotActionDialog(slot, presets[slot]?.name)
+            .setView(scrollView)
+            .setPositiveButton(module.res.getString(R.string.preset_action_add_new)) { _, _ ->
+                if (presets.size >= ConfigTransfer.MAX_PRESET_COUNT) {
+                    Toast.makeText(
+                        baseContext(),
+                        module.res.getString(R.string.preset_limit_reached_toast, ConfigTransfer.MAX_PRESET_COUNT),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    openAddPresetDialog()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    private fun openPresetSlotActionDialog(slot: Int, existingName: String?) {
-        val actions = buildList {
-            if (existingName != null) {
-                add(module.res.getString(R.string.preset_action_apply))
-            }
-            add(module.res.getString(R.string.preset_action_save_current))
-            if (existingName != null) {
-                add(module.res.getString(R.string.preset_action_clear))
-            }
-        }
+    private fun openPresetActionDialog(preset: OpenAiPreset) {
+        val applyLabel = module.res.getString(R.string.preset_action_apply)
+        val overwriteLabel = module.res.getString(R.string.preset_action_overwrite_current)
+        val renameLabel = module.res.getString(R.string.preset_action_rename)
+        val deleteLabel = module.res.getString(R.string.preset_action_delete)
+        val actions = arrayOf<CharSequence>(applyLabel, overwriteLabel, renameLabel, deleteLabel)
+
         AlertDialog.Builder(themedDialogContext())
-            .setTitle(module.res.getString(R.string.preset_slot_title, slot + 1))
-            .setItems(actions.toTypedArray()) { _, which ->
-                val chosen = actions[which]
-                when (chosen) {
-                    module.res.getString(R.string.preset_action_apply) -> {
-                        val applied = ConfigTransfer.applySlot(slot)
+            .setTitle(preset.name)
+            .setItems(actions) { _, which ->
+                when (actions[which].toString()) {
+                    applyLabel -> {
+                        val applied = ConfigTransfer.applyPreset(preset.id)
                         if (applied != null) {
                             Toast.makeText(
                                 baseContext(),
@@ -155,27 +295,30 @@ internal class SettingsDialogs(
                             onSyncScreen()
                         }
                     }
-                    module.res.getString(R.string.preset_action_save_current) -> {
-                        openSavePresetNameDialog(slot, existingName)
+                    overwriteLabel -> {
+                        val updated = ConfigTransfer.overwritePresetWithCurrent(preset.id)
+                        if (updated != null) {
+                            Toast.makeText(
+                                baseContext(),
+                                module.res.getString(R.string.preset_overwritten_toast, updated.name),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            onSyncScreen()
+                        }
                     }
-                    module.res.getString(R.string.preset_action_clear) -> {
-                        ConfigTransfer.clearSlot(slot)
-                        Toast.makeText(
-                            baseContext(),
-                            module.res.getString(R.string.preset_cleared_toast, slot + 1),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        onSyncScreen()
-                    }
+                    renameLabel -> openRenamePresetDialog(preset)
+                    deleteLabel -> confirmDeletePreset(preset)
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
     }
 
-    private fun openSavePresetNameDialog(slot: Int, existingName: String?) {
+    private fun openAddPresetDialog() {
         val dialogContext = themedDialogContext()
-        val defaultName = existingName ?: module.config.openAiModel.ifBlank { "Preset ${slot + 1}" }
+        val defaultName = module.config.openAiModel.trim().ifEmpty {
+            "Preset ${ConfigTransfer.loadPresets().size + 1}"
+        }
         val input = EditText(dialogContext).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setSingleLine(true)
@@ -183,22 +326,82 @@ internal class SettingsDialogs(
             setSelection(text?.length ?: 0)
         }
         val dialog = AlertDialog.Builder(dialogContext)
-            .setTitle(module.res.getString(R.string.preset_name_prompt, slot + 1))
+            .setTitle(module.res.getString(R.string.preset_add_name_prompt))
             .setView(wrapInputInContainer(dialogContext, input))
             .setPositiveButton(android.R.string.ok) { _, _ ->
-                val name = input.text?.toString().orEmpty()
-                ConfigTransfer.saveCurrentToSlot(slot, name)
-                Toast.makeText(
-                    baseContext(),
-                    module.res.getString(R.string.preset_saved_toast, slot + 1),
-                    Toast.LENGTH_SHORT,
-                ).show()
-                onSyncScreen()
+                val created = ConfigTransfer.addPresetFromCurrent(input.text?.toString().orEmpty())
+                if (created != null) {
+                    Toast.makeText(
+                        baseContext(),
+                        module.res.getString(R.string.preset_added_toast, created.name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    onSyncScreen()
+                } else {
+                    Toast.makeText(
+                        baseContext(),
+                        module.res.getString(R.string.preset_limit_reached_toast, ConfigTransfer.MAX_PRESET_COUNT),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
         input.requestFocus()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+    }
+
+    private fun openRenamePresetDialog(preset: OpenAiPreset) {
+        val dialogContext = themedDialogContext()
+        val input = EditText(dialogContext).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(true)
+            setText(preset.name)
+            setSelection(text?.length ?: 0)
+        }
+        val dialog = AlertDialog.Builder(dialogContext)
+            .setTitle(module.res.getString(R.string.preset_rename_prompt))
+            .setView(wrapInputInContainer(dialogContext, input))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                val renamed = ConfigTransfer.renamePreset(preset.id, input.text?.toString().orEmpty())
+                if (renamed != null) {
+                    Toast.makeText(
+                        baseContext(),
+                        module.res.getString(R.string.preset_renamed_toast, renamed.name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    onSyncScreen()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+        input.requestFocus()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+    }
+
+    private fun confirmDeletePreset(preset: OpenAiPreset) {
+        AlertDialog.Builder(themedDialogContext())
+            .setTitle(module.res.getString(R.string.preset_action_delete))
+            .setMessage(module.res.getString(R.string.preset_delete_confirm_message, preset.name))
+            .setPositiveButton(module.res.getString(R.string.preset_action_delete)) { _, _ ->
+                val removed = ConfigTransfer.deletePreset(preset.id)
+                if (removed != null) {
+                    Toast.makeText(
+                        baseContext(),
+                        module.res.getString(R.string.preset_deleted_toast, removed.name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    onSyncScreen()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun extractEndpointHost(endpoint: String): String {
+        val trimmed = endpoint.trim()
+        if (trimmed.isEmpty()) return ""
+        return runCatching { URL(trimmed).host.orEmpty() }.getOrDefault("")
     }
 
     private fun openExportConfigDialog() {
@@ -430,6 +633,7 @@ internal class SettingsDialogs(
                 mainHandler.post {
                     connectivityTestRunning.set(false)
                     showConnectivityTestResult(result)
+                    onRefreshSummaries()
                 }
             },
             CONNECTIVITY_TEST_THREAD_NAME,
@@ -437,14 +641,25 @@ internal class SettingsDialogs(
     }
 
     private fun showConnectivityTestResult(result: ConnectivityTestResult) {
-        val (title, message) = when (result) {
-            is ConnectivityTestResult.Success -> {
-                val response = result.response.compactForDialog().ifBlank { "OK" }
-                module.res.getString(R.string.connectivity_test_success_title) to
-                    module.res.getString(R.string.connectivity_test_success_message, response)
-            }
-            is ConnectivityTestResult.Failure ->
-                module.res.getString(R.string.connectivity_test_failed_title) to result.message.compactForDialog()
+        val title = if (result.success) {
+            module.res.getString(R.string.connectivity_test_success_title)
+        } else {
+            module.res.getString(R.string.connectivity_test_failure_title)
+        }
+        val message = if (result.success) {
+            module.res.getString(
+                R.string.connectivity_test_success_message,
+                result.provider,
+                result.durationMs,
+                result.detail,
+            )
+        } else {
+            module.res.getString(
+                R.string.connectivity_test_failure_message,
+                result.provider,
+                result.durationMs,
+                result.detail,
+            )
         }
         AlertDialog.Builder(themedDialogContext())
             .setTitle(title)
@@ -453,12 +668,29 @@ internal class SettingsDialogs(
             .show()
     }
 
-    private fun wrapInputInContainer(dialogContext: Context, input: EditText): FrameLayout =
-        FrameLayout(dialogContext).apply {
-            val horizontalPadding = dialogContext.dp(24)
-            val topPadding = dialogContext.dp(8)
-            val bottomPadding = dialogContext.dp(4)
-            setPadding(horizontalPadding, topPadding, horizontalPadding, bottomPadding)
+    private fun baseContext(): Context = dialogContextProvider()
+
+    private fun isNightMode(context: Context): Boolean {
+        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return uiMode == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun themedDialogContext(): Context {
+        val base = baseContext()
+        val themeRes = if (isNightMode(base)) {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        }
+        return ContextThemeWrapper(base, themeRes)
+    }
+
+    private fun wrapInputInContainer(context: Context, input: EditText): FrameLayout {
+        val density = context.resources.displayMetrics.density
+        val horizontalPadding = (20 * density).roundToInt()
+        val topPadding = (8 * density).roundToInt()
+        return FrameLayout(context).apply {
+            setPadding(horizontalPadding, topPadding, horizontalPadding, 0)
             addView(
                 input,
                 FrameLayout.LayoutParams(
@@ -467,14 +699,7 @@ internal class SettingsDialogs(
                 ),
             )
         }
-
-    private fun String.compactForDialog(): String =
-        replace(Regex("\\s+"), " ")
-            .trim()
-            .let { text ->
-                if (text.length <= MAX_CONNECTIVITY_RESULT_LENGTH) text
-                else text.take(MAX_CONNECTIVITY_RESULT_LENGTH) + "..."
-            }
+    }
 
     private fun formatBytes(bytes: Long): String =
         when {
@@ -483,27 +708,9 @@ internal class SettingsDialogs(
             else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
         }
 
-    private fun baseContext(): Context = dialogContextProvider()
-
-    private fun themedDialogContext(): Context {
-        val base = baseContext()
-        val isNight = (base.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        val themeRes = if (isNight) {
-            android.R.style.Theme_DeviceDefault_Dialog_Alert
-        } else {
-            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-        }
-        return ContextThemeWrapper(base, themeRes)
-    }
-
-    private fun Context.dp(value: Int): Int =
-        (value * resources.displayMetrics.density).roundToInt()
-
     private companion object {
         const val CONNECTIVITY_TEST_THREAD_NAME = "PolyglotYT-ConnectivityTest"
-        const val EXPORT_LOG_THREAD_NAME = "PolyglotYT-ExportLog"
         const val EXPORT_CONFIG_THREAD_NAME = "PolyglotYT-ExportConfig"
-        const val MAX_CONNECTIVITY_RESULT_LENGTH = 1000
+        const val EXPORT_LOG_THREAD_NAME = "PolyglotYT-ExportLog"
     }
 }

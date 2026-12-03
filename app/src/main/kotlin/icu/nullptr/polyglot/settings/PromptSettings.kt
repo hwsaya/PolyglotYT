@@ -19,6 +19,8 @@ object PromptDefaults {
 }
 
 object PromptSettings {
+    private const val MAX_SUMMARY_PRESET_NAMES = 3
+
     fun serviceScreenSummary(): String {
         val providerLabel = SettingsOptions.providerLabel(module.config.provider)
         if (module.config.provider == ConfigManager.PROVIDER_OPENAI) {
@@ -103,14 +105,14 @@ object PromptSettings {
     }
 
     fun presetsSummary(): String {
-        val saved = ConfigTransfer.loadPresets().filterNotNull()
+        val saved = ConfigTransfer.loadPresets()
         if (saved.isEmpty()) return module.res.getString(R.string.presets_empty)
-        return module.res.getString(
-            R.string.presets_saved_summary,
-            saved.size,
-            ConfigTransfer.PRESET_SLOT_COUNT,
-            saved.joinToString(" / ") { it.name },
-        )
+        val preview = saved.take(MAX_SUMMARY_PRESET_NAMES).joinToString(" / ") { it.name }
+        return if (saved.size > MAX_SUMMARY_PRESET_NAMES) {
+            module.res.getString(R.string.presets_saved_summary_more, saved.size, preview)
+        } else {
+            module.res.getString(R.string.presets_saved_summary_dynamic, saved.size, preview)
+        }
     }
 
     fun cacheStatsSummary(): String {
