@@ -6,6 +6,7 @@ internal const val ENTRY_KEY = "icu.nullptr.polyglot.settings"
 internal const val PREFERENCE_CLASS_NAME = "androidx.preference.Preference"
 internal const val PREFERENCE_GROUP_CLASS_NAME = "androidx.preference.PreferenceGroup"
 internal const val PREFERENCE_SCREEN_CLASS_NAME = "androidx.preference.PreferenceScreen"
+internal const val PREFERENCE_CATEGORY_CLASS_NAME = "androidx.preference.PreferenceCategory"
 internal const val SWITCH_PREFERENCE_CLASS_NAME = "androidx.preference.SwitchPreference"
 
 internal const val PREFERENCE_RESOURCE_LOAD_ERROR = "This should be called after super.onCreate."

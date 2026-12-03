@@ -155,7 +155,15 @@ object PromptSettings {
             a.completionTokens,
             a.totalTokens,
             a.cacheHitLines,
+            formatCacheHitRate(t.cachedPromptTokens, t.promptTokens),
+            formatCacheHitRate(a.cachedPromptTokens, a.promptTokens),
         )
+    }
+
+    private fun formatCacheHitRate(cached: Long, prompt: Long): String {
+        if (prompt <= 0L || cached <= 0L) return "0%"
+        val pct = (cached.toDouble() * 100.0 / prompt.toDouble()).coerceIn(0.0, 100.0)
+        return String.format(Locale.US, "%.1f%%", pct)
     }
 
     fun debugLogStatsSummary(): String {

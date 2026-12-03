@@ -23,6 +23,9 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
             classLoader = classLoader,
             preference = Class.forName(PREFERENCE_CLASS_NAME, false, classLoader),
             preferenceGroup = Class.forName(PREFERENCE_GROUP_CLASS_NAME, false, classLoader),
+            preferenceCategory = runCatching {
+                Class.forName(PREFERENCE_CATEGORY_CLASS_NAME, false, classLoader)
+            }.getOrNull(),
             switchPreference = Class.forName(SWITCH_PREFERENCE_CLASS_NAME, false, classLoader),
         )
 
@@ -67,6 +70,23 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
                 true
             }
         }
+
+    fun createCategoryPreference(
+        context: Context,
+        classes: HostPreferenceClasses,
+        key: String,
+        title: CharSequence,
+    ): Any? {
+        val categoryClass = classes.preferenceCategory ?: return null
+        return runCatching {
+            categoryClass.getConstructor(Context::class.java).newInstance(context).apply {
+                setPreferenceKey(key)
+                setPreferenceTitle(title)
+            }
+        }.onFailure { e ->
+            logW(TAG, "Unable to create PreferenceCategory for $key", e)
+        }.getOrNull()
+    }
 
     fun syncSwitchChecked(
         context: Context,
@@ -606,5 +626,6 @@ internal data class HostPreferenceClasses(
     val classLoader: ClassLoader,
     val preference: Class<*>,
     val preferenceGroup: Class<*>,
+    val preferenceCategory: Class<*>?,
     val switchPreference: Class<*>,
 )

@@ -420,6 +420,12 @@ internal class NativeSettingsPage(
                     true
                 }
             }
+            is CategorySettingsNode -> adapter.createCategoryPreference(
+                context = context,
+                classes = classes,
+                key = node.key,
+                title = node.title,
+            )
         }
 
     private fun findScreenNodeByKey(node: SettingsScreenNode, key: String): SettingsScreenNode? {

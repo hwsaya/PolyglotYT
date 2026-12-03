@@ -98,7 +98,7 @@
     <string name="token_usage_title">Token usage stats</string>
     <string name="token_usage_summary">Today %1$s · Total %2$s</string>
     <string name="token_usage_summary_with_budget">Today %1$s / %2$s · Total %3$s</string>
-    <string name="token_usage_detail_message">Today (%1$s)\n• Requests: %2$d\n• Input tokens: %3$d (cached: %4$d)\n• Output tokens: %5$d\n• Total tokens: %6$d\n• Local cache hits: %7$d lines\n\nAll time\n• Requests: %8$d\n• Input tokens: %9$d (cached: %10$d)\n• Output tokens: %11$d\n• Total tokens: %12$d\n• Local cache hits: %13$d lines</string>
+    <string name="token_usage_detail_message">Today (%1$s)\n• Requests: %2$d\n• Input tokens: %3$d (cached: %4$d, %14$s)\n• Output tokens: %5$d\n• Total tokens: %6$d\n• Local cache hits: %7$d lines\n\nAll time\n• Requests: %8$d\n• Input tokens: %9$d (cached: %10$d, %15$s)\n• Output tokens: %11$d\n• Total tokens: %12$d\n• Local cache hits: %13$d lines</string>
     <string name="token_usage_reset">Reset</string>
     <string name="token_usage_reset_confirm_message">Reset all today and all-time token usage counters? This cannot be undone.</string>
     <string name="token_usage_reset_done">Token usage stats reset</string>
@@ -132,4 +132,14 @@
     <string name="degrade_network_cooldown">PolyglotYT: Translation failed, retrying in %1$ds</string>
     <string name="degrade_api_key_missing">PolyglotYT: OpenAI API key is not configured</string>
     <string name="degrade_daily_budget_exceeded">PolyglotYT: Daily token budget (%1$s) reached, API paused</string>
+    <string name="category_translation_display">Language &amp; subtitle display</string>
+    <string name="category_translation_batch">Batching &amp; scheduling</string>
+    <string name="category_translation_model">Model parameters &amp; glossary</string>
+    <string name="quick_menu_title">PolyglotYT Quick Menu</string>
+    <string name="quick_menu_header_summary">Active: %1$s · Today %2$s tokens</string>
+    <string name="quick_menu_section_subtitle_mode">Subtitle mode</string>
+    <string name="quick_menu_section_appearance">Subtitle appearance</string>
+    <string name="quick_menu_section_presets">Model presets</string>
+    <string name="quick_menu_current_badge">Active</string>
+    <string name="quick_menu_close">Close</string>
 </resources>

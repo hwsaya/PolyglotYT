@@ -126,7 +126,13 @@ object CaptionHook : BaseHook {
                     session,
                     ::refreshVisibleRenderers,
                 )
-                rememberRendererState(thisObject, method, normalizedOriginal, matched?.index)
+                rememberRendererState(
+                    renderer = thisObject,
+                    method = method,
+                    normalizedText = normalizedOriginal,
+                    cueText = matched?.cue?.normalizedText(),
+                    cueIndex = matched?.index,
+                )
 
                 if (matched != null) {
                     val cueText = matched.cue.normalizedText()
@@ -383,10 +389,58 @@ object CaptionHook : BaseHook {
         rendererSequence.set(0L)
     }
 
+    fun reapplyVisibleStyle() {
+        mainHandler.post {
+            val now = System.currentTimeMillis()
+            val snapshot = synchronized(rendererStates) {
+                rendererStates.entries
+                    .filter { (_, state) -> now - state.updatedAtMs <= STYLE_REAPPLY_TTL_MS }
+                    .map { (renderer, state) -> renderer to state }
+            }
+            if (snapshot.isEmpty()) return@post
+
+            val enabled = module.config.enabled
+            for ((renderer, state) in snapshot) {
+                if (!enabled) {
+                    invokeRenderer(
+                        renderer = renderer,
+                        method = state.method,
+                        text = state.normalizedText,
+                        source = "style_reapply_off",
+                        originalLength = state.normalizedText.length,
+                        applyPadding = false,
+                    )
+                    continue
+                }
+
+                val cueText = state.cueText?.takeIf { it.isNotEmpty() } ?: state.normalizedText
+                val translated = session.translationFor(cueText)
+                val nextText: CharSequence = if (!translated.isNullOrBlank()) {
+                    replacementForTranslatedCue(
+                        cueText = cueText,
+                        renderedFragment = state.normalizedText,
+                        translated = translated,
+                    )
+                } else {
+                    formatCaption(state.normalizedText)
+                }
+                invokeRenderer(
+                    renderer = renderer,
+                    method = state.method,
+                    text = nextText,
+                    source = "style_reapply",
+                    originalLength = state.normalizedText.length,
+                    applyPadding = true,
+                )
+            }
+        }
+    }
+
     private fun rememberRendererState(
         renderer: Any,
         method: Method,
         normalizedText: String,
+        cueText: String?,
         cueIndex: Int?,
     ) {
         if (normalizedText.isEmpty()) return
@@ -394,6 +448,7 @@ object CaptionHook : BaseHook {
             rendererStates[renderer] = RendererState(
                 method = method,
                 normalizedText = normalizedText,
+                cueText = cueText,
                 cueIndex = cueIndex,
                 sequence = rendererSequence.incrementAndGet(),
                 updatedAtMs = System.currentTimeMillis(),
@@ -508,9 +563,14 @@ object CaptionHook : BaseHook {
         text: CharSequence,
         source: String,
         originalLength: Int,
+        applyPadding: Boolean = true,
     ) {
         runCatching {
-            applySubtitleHorizontalPadding(renderer)
+            if (applyPadding) {
+                applySubtitleHorizontalPadding(renderer)
+            } else {
+                restoreSubtitleHorizontalPadding(renderer)
+            }
             withApplyingTranslatedText {
                 method.invoke(renderer, text)
             }
@@ -613,11 +673,13 @@ object CaptionHook : BaseHook {
     private const val EDITABLE_TYPE = "android.text.Editable"
     private const val SPARSE_ARRAY_TYPE = "android.util.SparseArray"
     private const val RENDERER_STATE_TTL_MS = 2_000L
+    private const val STYLE_REAPPLY_TTL_MS = 15_000L
     private const val SUBTITLE_HORIZONTAL_PADDING_DP = 20f
 
     private data class RendererState(
         val method: Method,
         val normalizedText: String,
+        val cueText: String?,
         val cueIndex: Int?,
         val sequence: Long,
         val updatedAtMs: Long,

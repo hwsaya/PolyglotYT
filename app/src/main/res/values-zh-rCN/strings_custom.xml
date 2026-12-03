@@ -98,7 +98,7 @@
     <string name="token_usage_title">Token 用量统计</string>
     <string name="token_usage_summary">今日 %1$s · 累计 %2$s</string>
     <string name="token_usage_summary_with_budget">今日 %1$s / %2$s · 累计 %3$s</string>
-    <string name="token_usage_detail_message">今日（%1$s）\n• API 请求：%2$d 次\n• 输入 Token：%3$d（前缀缓存命中：%4$d）\n• 输出 Token：%5$d\n• 总计 Token：%6$d\n• 本地缓存省下：%7$d 句\n\n历史累计\n• API 请求：%8$d 次\n• 输入 Token：%9$d（前缀缓存命中：%10$d）\n• 输出 Token：%11$d\n• 总计 Token：%12$d\n• 本地缓存省下：%13$d 句</string>
+    <string name="token_usage_detail_message">今日（%1$s）\n• API 请求：%2$d 次\n• 输入 Token：%3$d（前缀缓存命中：%4$d，%14$s）\n• 输出 Token：%5$d\n• 总计 Token：%6$d\n• 本地缓存省下：%7$d 句\n\n历史累计\n• API 请求：%8$d 次\n• 输入 Token：%9$d（前缀缓存命中：%10$d，%15$s）\n• 输出 Token：%11$d\n• 总计 Token：%12$d\n• 本地缓存省下：%13$d 句</string>
     <string name="token_usage_reset">重置统计</string>
     <string name="token_usage_reset_confirm_message">确定要重置今日和历史累计的 Token 用量统计吗？重置后无法恢复。</string>
     <string name="token_usage_reset_done">Token 用量统计已重置</string>
@@ -132,4 +132,14 @@
     <string name="degrade_network_cooldown">PolyglotYT：翻译请求失败，%1$d 秒后自动重试</string>
     <string name="degrade_api_key_missing">PolyglotYT：尚未配置 OpenAI API Key</string>
     <string name="degrade_daily_budget_exceeded">PolyglotYT：今日已达 Token 上限（%1$s），已暂停 API 请求</string>
+    <string name="category_translation_display">语言与字幕显示</string>
+    <string name="category_translation_batch">批量与调度</string>
+    <string name="category_translation_model">词库与模型参数</string>
+    <string name="quick_menu_title">PolyglotYT 快捷菜单</string>
+    <string name="quick_menu_header_summary">当前：%1$s · 今日 %2$s tokens</string>
+    <string name="quick_menu_section_subtitle_mode">字幕模式</string>
+    <string name="quick_menu_section_appearance">字幕外观</string>
+    <string name="quick_menu_section_presets">模型预设</string>
+    <string name="quick_menu_current_badge">当前</string>
+    <string name="quick_menu_close">关闭</string>
 </resources>

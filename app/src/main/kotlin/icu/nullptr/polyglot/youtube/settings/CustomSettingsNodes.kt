@@ -10,6 +10,7 @@ import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.settings.SettingsOptions
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.DegradeNotifier
+import icu.nullptr.polyglot.youtube.CaptionHook
 import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.HookStatus
 
@@ -200,6 +201,10 @@ internal object CustomSettingsNodes {
             icon = SettingsIcon.TranslationMode,
             summary = { PromptSettings.translationScreenSummary() },
             children = listOf(
+                CategorySettingsNode(
+                    key = "$ENTRY_KEY.cat_translation_display",
+                    title = module.res.getString(R.string.category_translation_display),
+                ),
                 SelectionSettingsNode(
                     key = "$ENTRY_KEY.target_language",
                     title = module.res.getString(R.string.target_language),
@@ -249,7 +254,10 @@ internal object CustomSettingsNodes {
                     options = SettingsOptions.subtitleMode,
                     selectedValue = { module.config.subtitleMode },
                     selectedLabel = { SettingsOptions.subtitleModeLabel(module.config.subtitleMode) },
-                    onSelected = { module.config.subtitleMode = it },
+                    onSelected = {
+                        module.config.subtitleMode = it
+                        CaptionHook.reapplyVisibleStyle()
+                    },
                 ),
                 SwitchSettingsNode(
                     key = "$ENTRY_KEY.bilingual_style_enabled",
@@ -264,7 +272,10 @@ internal object CustomSettingsNodes {
                             module.res.getString(R.string.disabled)
                         }
                     },
-                    onChanged = { module.config.bilingualStyleEnabled = it },
+                    onChanged = {
+                        module.config.bilingualStyleEnabled = it
+                        CaptionHook.reapplyVisibleStyle()
+                    },
                 ),
                 SwitchSettingsNode(
                     key = "$ENTRY_KEY.subtitle_center_align_enabled",
@@ -278,7 +289,15 @@ internal object CustomSettingsNodes {
                             module.res.getString(R.string.disabled)
                         }
                     },
-                    onChanged = { module.config.subtitleCenterAlignEnabled = it },
+                    onChanged = {
+                        module.config.subtitleCenterAlignEnabled = it
+                        CaptionHook.reapplyVisibleStyle()
+                    },
+                ),
+                CategorySettingsNode(
+                    key = "$ENTRY_KEY.cat_translation_batch",
+                    title = module.res.getString(R.string.category_translation_batch),
+                    visible = ::isOpenAi,
                 ),
                 SelectionSettingsNode(
                     key = "$ENTRY_KEY.openai_translation_mode",
@@ -368,6 +387,11 @@ internal object CustomSettingsNodes {
                     onSelected = { value ->
                         value.toIntOrNull()?.let { module.config.prefetchChunks = it }
                     },
+                ),
+                CategorySettingsNode(
+                    key = "$ENTRY_KEY.cat_translation_model",
+                    title = module.res.getString(R.string.category_translation_model),
+                    visible = ::isOpenAi,
                 ),
                 TextSettingsNode(
                     key = "$ENTRY_KEY.openai_temperature",

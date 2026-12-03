@@ -93,6 +93,14 @@ internal data class ActionSettingsNode(
     val action: SettingsAction,
 ) : SettingsNode
 
+internal data class CategorySettingsNode(
+    override val key: String,
+    override val title: CharSequence,
+    override val visible: () -> Boolean = { true },
+) : SettingsNode {
+    override val icon: SettingsIcon? = null
+}
+
 internal enum class SettingsAction {
     TestConnectivity,
     ClearCache,
@@ -112,6 +120,7 @@ internal fun SettingsNode.summary(): CharSequence? =
         is TextSettingsNode -> summary()
         is ActionSettingsNode -> summary()
         is SettingsScreenNode -> summary?.invoke()
+        is CategorySettingsNode -> null
     }
 
 internal enum class SettingsIcon(val drawableRes: Int) {
