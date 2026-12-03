@@ -34,20 +34,23 @@ object TranslationScheduler {
     private const val POST_DETECT_MIN_LENGTH = 10
     private const val POST_DETECT_JACCARD_THRESHOLD = 0.8
     private const val POST_DETECT_REQUIRED_HITS = 2
-
     private val skipLanguagesSplitRegex = Regex("[,;，、\\s]+")
     private val stripPunctAndSpaceRegex = Regex("[\\p{P}\\p{S}\\s]+")
     private val wordSplitRegex = Regex("[\\p{P}\\p{S}\\s]+")
-
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var sessionGeneration = 0L
+
+    data class MatchedCue(
+        val index: Int,
+        val cue: CaptionCue,
+    )
 
     @Volatile
     private var sessionRef: CaptionSession? = null
 
     @Volatile
-    private var refreshCallback: ((original: String, source: String) -> Unit)? = null
+    private var refreshCallback: ((original: String, source: String, cueIndices: Set<Int>) -> Unit)? = null
 
     private var timelineCues: List<CaptionCue> = emptyList()
     private var timelineTextSet: Set<String> = emptySet()
@@ -59,7 +62,6 @@ object TranslationScheduler {
     private var probeEndCueIndex: Int = -1
     private var warmupUnlocked: Boolean = false
     private var debounceRunnable: Runnable? = null
-
     private var hasObservedRender: Boolean = false
     private var lastRenderedCueIndex: Int = -1
     private var lastRenderedStartMs: Long = -1L
@@ -97,10 +99,14 @@ object TranslationScheduler {
         var failureCount: Int = 0
     }
 
+    fun currentPlaybackMs(): Long = synchronized(lock) { playbackMs }
+
+    fun hasTimeline(): Boolean = synchronized(lock) { chunks.isNotEmpty() }
+
     fun onTimelineObserved(
         cues: List<CaptionCue>,
         session: CaptionSession,
-        onTranslated: (original: String, source: String) -> Unit,
+        onTranslated: (original: String, source: String, cueIndices: Set<Int>) -> Unit,
     ) {
         if (cues.isEmpty()) return
         val sorted = cues
@@ -131,7 +137,7 @@ object TranslationScheduler {
     fun onOverlayObserved(
         cues: List<CaptionCue>,
         session: CaptionSession,
-        onTranslated: (original: String, source: String) -> Unit,
+        onTranslated: (original: String, source: String, cueIndices: Set<Int>) -> Unit,
     ): Int {
         if (cues.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return 0
         if (CaptionLanguageState.currentSourceLanguage() == AUTO_LANGUAGE &&
@@ -148,7 +154,6 @@ object TranslationScheduler {
         synchronized(lock) {
             sessionRef = session
             refreshCallback = onTranslated
-
             if (chunks.isNotEmpty()) return 0
             val newlyObserved = session.observeNewCues(cues)
             newCueCount = newlyObserved.size
@@ -190,9 +195,9 @@ object TranslationScheduler {
     fun onRenderedText(
         normalizedText: String,
         session: CaptionSession,
-        onTranslated: (original: String, source: String) -> Unit,
-    ) {
-        if (normalizedText.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return
+        onTranslated: (original: String, source: String, cueIndices: Set<Int>) -> Unit,
+    ): MatchedCue? {
+        if (normalizedText.isEmpty() || !module.config.enabled || isInBackground || captionsDisabled) return null
         if (CaptionLanguageState.currentSourceLanguage() == AUTO_LANGUAGE &&
             !CaptionLanguageState.isDetectionDone()
         ) {
@@ -200,24 +205,25 @@ object TranslationScheduler {
             tryDetectLanguageFromSamples(sampleTexts)
         }
         val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
-        if (shouldSkipByLanguage(sourceLanguage, CaptionLanguageState.currentOriginLanguage())) return
+        if (shouldSkipByLanguage(sourceLanguage, CaptionLanguageState.currentOriginLanguage())) return null
         var probeSlice: List<CaptionCue>? = null
         var probeBefore: List<String> = emptyList()
         var probeAfter: List<String> = emptyList()
         var probeGeneration = 0L
         val chunksToDispatch = ArrayList<Pair<SubtitleChunk, Boolean>>()
         var dispatchGeneration = 0L
+        var matchedCue: MatchedCue? = null
         synchronized(lock) {
             sessionRef = session
             refreshCallback = onTranslated
-            if (chunks.isEmpty()) return
-
+            if (chunks.isEmpty()) return null
             if (isSeeking && (cueIndexByText[normalizedText]?.size ?: 0) > 1) {
-                return
+                return null
             }
             val cueIndex = findCueIndexLocked(normalizedText, playbackMs)
-            if (cueIndex < 0) return
+            if (cueIndex < 0) return null
             val cue = timelineCues[cueIndex]
+            matchedCue = MatchedCue(index = cueIndex, cue = cue)
             val now = System.currentTimeMillis()
             val isSameCue = hasObservedRender && cueIndex == lastRenderedCueIndex
             var isTimeJump = false
@@ -238,7 +244,6 @@ object TranslationScheduler {
             }
             lastRenderedCueIndex = cueIndex
             hasObservedRender = true
-
             if (isSeeking || isTimeJump || isBurst) {
                 pendingSeekCueIndex = cueIndex
                 if (!isSeeking) {
@@ -250,12 +255,10 @@ object TranslationScheduler {
                             "waiting ${SEEK_SETTLE_DELAY_MS}ms to settle",
                     )
                 } else if (!isSameCue && !isNormalAdvance) {
-
                     scheduleSeekSettleLocked(generation = sessionGeneration)
                 }
-                return
+                return matchedCue
             }
-
             if (firstRenderMs == 0L) {
                 firstRenderMs = now
                 scheduleDebounceUnlockLocked(generation = sessionGeneration)
@@ -313,6 +316,7 @@ object TranslationScheduler {
         for ((chunk, urgent) in chunksToDispatch) {
             dispatchChunk(chunk, dispatchGeneration, urgent)
         }
+        return matchedCue
     }
 
     fun onConfigChanged() {
@@ -419,7 +423,6 @@ object TranslationScheduler {
                 module.config.targetLanguage
             else -> null
         } ?: return
-
         var shouldLock = false
         synchronized(lock) {
             if (CaptionLanguageState.currentSourceLanguage() != AUTO_LANGUAGE) return
@@ -480,7 +483,6 @@ object TranslationScheduler {
                     findChunkIndexForPlaybackLocked(playbackMs)
                 }
                 if (targetChunkIdx < 0) return@Runnable
-
                 if (!warmupUnlocked) {
                     warmupUnlocked = true
                     cancelDebounceLocked()
@@ -743,13 +745,19 @@ object TranslationScheduler {
             return
         }
         val onItemTranslated: (String, String) -> Unit = { original, translated ->
-            val active = synchronized(lock) { generation == sessionGeneration }
-            if (active) {
+            val activeCueIndices: Set<Int>? = synchronized(lock) {
+                if (generation != sessionGeneration) {
+                    null
+                } else {
+                    cueIndexByText[CaptionCue.normalize(original)]?.toSet() ?: emptySet()
+                }
+            }
+            if (activeCueIndices != null) {
                 if (CaptionLanguageState.currentSourceLanguage() == AUTO_LANGUAGE) {
                     checkSameLanguageResult(original, translated, source)
                 }
                 session.putTranslation(original, translated)
-                refreshCallback?.invoke(original, source)
+                refreshCallback?.invoke(original, source, activeCueIndices)
             }
         }
         if (useBatch && TranslationManager.supportsBatching()) {
@@ -790,13 +798,11 @@ object TranslationScheduler {
             return closestCueIndexLocked(indices, nearMs)
         }
         if (timelineCues.isEmpty()) return -1
-
         val anchorIdx = estimateCueIndexByTimeLocked(nearMs)
         val localStart = maxOf(0, anchorIdx - LOCAL_FALLBACK_WINDOW_RADIUS)
         val localEnd = minOf(timelineCues.lastIndex, anchorIdx + LOCAL_FALLBACK_WINDOW_RADIUS)
         val localMatch = findSubstringMatchInRangeLocked(normalizedText, nearMs, localStart, localEnd)
         if (localMatch >= 0) return localMatch
-
         return findSubstringMatchInRangeLocked(normalizedText, nearMs, 0, timelineCues.lastIndex)
     }
 

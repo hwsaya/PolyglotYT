@@ -2,6 +2,7 @@ package icu.nullptr.polyglot.captions
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 class CaptionSession {
     private val translations = ConcurrentHashMap<String, String>()
@@ -14,9 +15,21 @@ class CaptionSession {
         return translations[normalize(original)]
     }
 
-    fun translatedCueContaining(fragment: String?): CaptionTranslation? {
+    fun translatedCueContaining(
+        fragment: String?,
+        nearStartMs: Long = CaptionCue.UNKNOWN_TIME_MS,
+    ): CaptionTranslation? =
+        findTranslatedCueContaining(fragment, nearStartMs).match
+
+    fun findTranslatedCueContaining(
+        fragment: String?,
+        nearStartMs: Long = CaptionCue.UNKNOWN_TIME_MS,
+    ): ContainingLookupResult {
         val normalized = normalize(fragment.orEmpty())
-        if (normalized.length < MIN_CONTAINING_FRAGMENT_LENGTH) return null
+        if (normalized.length < MIN_CONTAINING_FRAGMENT_LENGTH) {
+            return ContainingLookupResult(match = null, candidateCount = 0, ambiguous = false)
+        }
+        val candidatesByText = LinkedHashMap<String, CandidateCue>()
         for (cue in observedCues.values) {
             val cueText = cue.normalizedText()
             if (cueText == normalized) continue
@@ -24,9 +37,45 @@ class CaptionSession {
             if (matchIndex < 0) continue
             if (!hasCleanBoundary(cueText, matchIndex, normalized.length)) continue
             val translated = translations[cueText] ?: continue
-            return CaptionTranslation(cueText, translated)
+            val distance = if (nearStartMs >= 0L && cue.startMs >= 0L) {
+                abs(cue.startMs - nearStartMs)
+            } else {
+                Long.MAX_VALUE
+            }
+            val existing = candidatesByText[cueText]
+            if (existing == null || distance < existing.distance) {
+                candidatesByText[cueText] = CandidateCue(
+                    translation = CaptionTranslation(cueText, translated),
+                    startMs = cue.startMs,
+                    distance = distance,
+                )
+            }
         }
-        return null
+        if (candidatesByText.isEmpty()) {
+            return ContainingLookupResult(match = null, candidateCount = 0, ambiguous = false)
+        }
+        if (candidatesByText.size == 1) {
+            return ContainingLookupResult(
+                match = candidatesByText.values.first().translation,
+                candidateCount = 1,
+                ambiguous = false,
+            )
+        }
+        val sorted = candidatesByText.values.sortedBy { it.distance }
+        val best = sorted[0]
+        val second = sorted[1]
+        if (best.distance == Long.MAX_VALUE || best.distance == second.distance) {
+            return ContainingLookupResult(
+                match = null,
+                candidateCount = sorted.size,
+                ambiguous = true,
+            )
+        }
+        return ContainingLookupResult(
+            match = best.translation,
+            candidateCount = sorted.size,
+            ambiguous = false,
+        )
     }
 
     fun putTranslation(original: String?, translated: String?) {
@@ -90,6 +139,12 @@ class CaptionSession {
     private fun normalize(text: String): String =
         CaptionCue.normalize(text)
 
+    private data class CandidateCue(
+        val translation: CaptionTranslation,
+        val startMs: Long,
+        val distance: Long,
+    )
+
     private companion object {
         const val RENDERED_TEXT_LOG_INTERVAL_MS = 30_000L
         const val MIN_CONTAINING_FRAGMENT_LENGTH = 4
@@ -98,5 +153,11 @@ class CaptionSession {
     data class CaptionTranslation(
         val original: String,
         val translated: String,
+    )
+
+    data class ContainingLookupResult(
+        val match: CaptionTranslation?,
+        val candidateCount: Int,
+        val ambiguous: Boolean,
     )
 }

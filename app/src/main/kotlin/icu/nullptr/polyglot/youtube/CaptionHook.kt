@@ -11,6 +11,7 @@ import icu.nullptr.polyglot.captions.CaptionLanguageState
 import icu.nullptr.polyglot.captions.CaptionSession
 import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.module
+import icu.nullptr.polyglot.util.AlignDiag
 import icu.nullptr.polyglot.util.hook
 import icu.nullptr.polyglot.util.logD
 import icu.nullptr.polyglot.util.logI
@@ -60,6 +61,16 @@ object CaptionHook : BaseHook {
         return BilingualFormatter.format(original, translated)
     }
 
+    private inline fun <T> withApplyingTranslatedText(block: () -> T): T {
+        val previous = applyingTranslatedText.get() ?: false
+        applyingTranslatedText.set(true)
+        return try {
+            block()
+        } finally {
+            applyingTranslatedText.set(previous)
+        }
+    }
+
     private fun installTimelineBuildHook(dexkit: DexKitBridge): Boolean {
         val method = dexkit.findCaptionTimelineBuildMethod()
             ?.toMethod() ?: run {
@@ -103,23 +114,85 @@ object CaptionHook : BaseHook {
                 val original = chain.getArg(0) as? CharSequence
                     ?: return@hook chain.proceed()
                 val normalizedOriginal = CaptionCue.normalize(original.toString())
-                rememberRendererState(thisObject, method, normalizedOriginal)
                 if (session.observeRenderedText(original)) {
                     val length = normalizedOriginal.length
                     logV(name, "Observed rendered caption text, length=$length")
                 }
-                TranslationScheduler.onRenderedText(normalizedOriginal, session, ::refreshVisibleRenderers)
+                val matched = TranslationScheduler.onRenderedText(
+                    normalizedOriginal,
+                    session,
+                    ::refreshVisibleRenderers,
+                )
+                rememberRendererState(thisObject, method, normalizedOriginal, matched?.index)
+
+                if (matched != null) {
+                    val cueText = matched.cue.normalizedText()
+                    val translated = session.translationFor(cueText)
+                    if (!translated.isNullOrBlank()) {
+                        val replacement = replacementForTranslatedCue(
+                            cueText = cueText,
+                            renderedFragment = normalizedOriginal,
+                            translated = translated,
+                        )
+                        AlignDiag.log {
+                            "render decision=matched_cue cueIndex=${matched.index} " +
+                                "frag=${AlignDiag.textSummary(normalizedOriginal)} " +
+                                "cue=${AlignDiag.textSummary(cueText)} " +
+                                "trans=${AlignDiag.textSummary(translated)} " +
+                                "action=${if (replacement.isEmpty()) "blank" else "block"}"
+                        }
+                        return@hook withApplyingTranslatedText {
+                            chain.proceed(arrayOf(replacement))
+                        }
+                    }
+                    AlignDiag.log {
+                        "render decision=matched_pending cueIndex=${matched.index} " +
+                            "frag=${AlignDiag.textSummary(normalizedOriginal)} " +
+                            "cue=${AlignDiag.textSummary(cueText)} action=passthrough"
+                    }
+                    return@hook chain.proceed()
+                }
+
                 val formatted = formatCaption(original)
                 if (formatted !== original && formatted.toString() != original.toString()) {
-                    return@hook chain.proceed(arrayOf(formatted))
+                    AlignDiag.log {
+                        "render decision=exact_fallback cueIndex=null " +
+                            "frag=${AlignDiag.textSummary(normalizedOriginal)} action=block"
+                    }
+                    return@hook withApplyingTranslatedText {
+                        chain.proceed(arrayOf(formatted))
+                    }
                 }
-                session.translatedCueContaining(normalizedOriginal)?.let { translation ->
+
+                val nearStartMs = TranslationScheduler.currentPlaybackMs()
+                val lookup = session.findTranslatedCueContaining(
+                    fragment = normalizedOriginal,
+                    nearStartMs = nearStartMs,
+                )
+                lookup.match?.let { translation ->
                     val replacement = replacementForTranslatedCue(
                         cueText = translation.original,
                         renderedFragment = normalizedOriginal,
                         translated = translation.translated,
                     )
-                    return@hook chain.proceed(arrayOf(replacement))
+                    AlignDiag.log {
+                        "render decision=containing_fallback cueIndex=null nearMs=$nearStartMs " +
+                            "candidates=${lookup.candidateCount} " +
+                            "frag=${AlignDiag.textSummary(normalizedOriginal)} " +
+                            "cue=${AlignDiag.textSummary(translation.original)} " +
+                            "trans=${AlignDiag.textSummary(translation.translated)} " +
+                            "action=${if (replacement.isEmpty()) "blank" else "block"}"
+                    }
+                    return@hook withApplyingTranslatedText {
+                        chain.proceed(arrayOf(replacement))
+                    }
+                }
+                if (lookup.ambiguous) {
+                    AlignDiag.log {
+                        "render decision=containing_ambiguous cueIndex=null nearMs=$nearStartMs " +
+                            "candidates=${lookup.candidateCount} " +
+                            "frag=${AlignDiag.textSummary(normalizedOriginal)} action=passthrough"
+                    }
                 }
                 chain.proceed()
             }
@@ -307,12 +380,18 @@ object CaptionHook : BaseHook {
         rendererSequence.set(0L)
     }
 
-    private fun rememberRendererState(renderer: Any, method: Method, normalizedText: String) {
+    private fun rememberRendererState(
+        renderer: Any,
+        method: Method,
+        normalizedText: String,
+        cueIndex: Int?,
+    ) {
         if (normalizedText.isEmpty()) return
         synchronized(rendererStates) {
             rendererStates[renderer] = RendererState(
                 method = method,
                 normalizedText = normalizedText,
+                cueIndex = cueIndex,
                 sequence = rendererSequence.incrementAndGet(),
                 updatedAtMs = System.currentTimeMillis(),
             )
@@ -336,7 +415,11 @@ object CaptionHook : BaseHook {
         }
     }
 
-    private fun refreshVisibleRenderers(original: String, source: String) {
+    private fun refreshVisibleRenderers(
+        original: String,
+        source: String,
+        cueIndices: Set<Int>,
+    ) {
         val normalized = CaptionCue.normalize(original)
         if (normalized.isEmpty()) return
         mainHandler.post {
@@ -348,17 +431,39 @@ object CaptionHook : BaseHook {
             }
             val formatted = formatCaption(normalized)
             if (formatted.toString() == normalized) return@post
-            val exactTargets = snapshot.filter { (_, state) -> state.normalizedText == normalized }
+
+            fun isCueCompatible(state: RendererState): Boolean {
+                val stateCueIndex = state.cueIndex
+                if (cueIndices.isEmpty() || stateCueIndex == null) return true
+                return stateCueIndex in cueIndices
+            }
+
+            val exactTargets = snapshot.filter { (_, state) ->
+                state.normalizedText == normalized && isCueCompatible(state)
+            }
             if (exactTargets.isNotEmpty()) {
+                AlignDiag.log {
+                    "refresh mode=exact source=$source cueIndices=$cueIndices targets=${exactTargets.size} " +
+                        "orig=${AlignDiag.textSummary(normalized)}"
+                }
                 for ((renderer, state) in exactTargets) {
                     invokeRenderer(renderer, state.method, formatted, source, normalized.length)
                 }
                 return@post
             }
+
             val coveredTargets = snapshot
-                .filter { (_, state) -> state.normalizedText.isNotEmpty() && normalized.contains(state.normalizedText) }
+                .filter { (_, state) ->
+                    state.normalizedText.isNotEmpty() &&
+                        normalized.contains(state.normalizedText) &&
+                        isCueCompatible(state)
+                }
                 .sortedBy { (_, state) -> state.sequence }
             if (coveredTargets.isEmpty()) return@post
+            AlignDiag.log {
+                "refresh mode=covered source=$source cueIndices=$cueIndices targets=${coveredTargets.size} " +
+                    "orig=${AlignDiag.textSummary(normalized)}"
+            }
             for ((renderer, state) in coveredTargets.dropLast(1)) {
                 invokeRenderer(renderer, state.method, "", source, normalized.length)
             }
@@ -375,16 +480,15 @@ object CaptionHook : BaseHook {
         originalLength: Int,
     ) {
         runCatching {
-            applyingTranslatedText.set(true)
-            method.invoke(renderer, text)
+            withApplyingTranslatedText {
+                method.invoke(renderer, text)
+            }
         }.onSuccess {
             if (text.isNotEmpty()) {
                 logV(name, "Refreshed visible caption from $source, length=$originalLength")
             }
         }.onFailure { e ->
             logW(name, "Unable to refresh visible caption", e)
-        }.also {
-            applyingTranslatedText.set(false)
         }
     }
 
@@ -482,6 +586,7 @@ object CaptionHook : BaseHook {
     private data class RendererState(
         val method: Method,
         val normalizedText: String,
+        val cueIndex: Int?,
         val sequence: Long,
         val updatedAtMs: Long,
     )
