@@ -2,6 +2,7 @@ package icu.nullptr.polyglot.youtube.settings
 
 import android.content.Context
 import android.graphics.drawable.Drawable
+import android.util.AttributeSet
 import android.util.TypedValue
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.util.logW
@@ -79,13 +80,39 @@ internal class HostPreferenceAdapter(private val methods: PreferenceMethods) {
     ): Any? {
         val categoryClass = classes.preferenceCategory ?: return null
         return runCatching {
-            categoryClass.getConstructor(Context::class.java).newInstance(context).apply {
+            instantiateCategory(categoryClass, context).apply {
                 setPreferenceKey(key)
                 setPreferenceTitle(title)
             }
         }.onFailure { e ->
             logW(TAG, "Unable to create PreferenceCategory for $key", e)
         }.getOrNull()
+    }
+
+    private fun instantiateCategory(categoryClass: Class<*>, context: Context): Any {
+        runCatching {
+            return categoryClass.getConstructor(Context::class.java).newInstance(context)
+        }
+        runCatching {
+            return categoryClass.getConstructor(Context::class.java, AttributeSet::class.java)
+                .newInstance(context, null)
+        }
+        val defStyleAttr = context.resourceId("preferenceCategoryStyle", "attr")
+            .takeIf { it != 0 }
+            ?: android.R.attr.preferenceCategoryStyle
+        runCatching {
+            return categoryClass.getConstructor(
+                Context::class.java,
+                AttributeSet::class.java,
+                Integer.TYPE,
+            ).newInstance(context, null, defStyleAttr)
+        }
+        return categoryClass.getConstructor(
+            Context::class.java,
+            AttributeSet::class.java,
+            Integer.TYPE,
+            Integer.TYPE,
+        ).newInstance(context, null, defStyleAttr, 0)
     }
 
     fun syncSwitchChecked(
