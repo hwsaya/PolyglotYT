@@ -33,6 +33,7 @@ object TranslationManager {
     private const val STAGE2_MAX = 6
     private const val SUB_BATCH_CONTEXT_BEFORE = 2
     private const val MINI_BATCH_SINGLE_THRESHOLD = 3
+    private const val RECOVERY_SUCCESS_STREAK = 4
 
     private data class AdaptiveSnapshot(
         val stage: Int,
@@ -49,6 +50,7 @@ object TranslationManager {
     private var adaptiveStage = 0
     private var adaptiveCap = 0
     private var adaptiveEpoch = 0
+    private var adaptiveSuccessStreak = 0
 
     private val urgentExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Urgent"))
     private val prefetchExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Prefetch"))
@@ -63,6 +65,7 @@ object TranslationManager {
             adaptiveStage = 0
             adaptiveCap = 0
             adaptiveEpoch = 0
+            adaptiveSuccessStreak = 0
         }
         inFlight.clear()
         val toAbort = ArrayList<HttpURLConnection>()
@@ -108,6 +111,7 @@ object TranslationManager {
                 adaptiveStage = 0
                 adaptiveCap = 0
                 adaptiveEpoch = 0
+                adaptiveSuccessStreak = 0
             }
             val effectiveCap = if (adaptiveCap > 0) minOf(configured, adaptiveCap) else configured
             AdaptiveSnapshot(stage = adaptiveStage, cap = effectiveCap, epoch = adaptiveEpoch)
@@ -124,7 +128,9 @@ object TranslationManager {
                 adaptiveStage = 0
                 adaptiveCap = 0
                 adaptiveEpoch = 0
+                adaptiveSuccessStreak = 0
             }
+            adaptiveSuccessStreak = 0
             val currentCap = if (adaptiveCap > 0) minOf(configured, adaptiveCap) else configured
             if (adaptiveEpoch != issuedEpoch) {
                 return currentCap
@@ -170,6 +176,45 @@ object TranslationManager {
             nextCap
         }
 
+    private fun recordPrimaryBatchSuccess(
+        generation: Long,
+        issuedEpoch: Int,
+        sliceSize: Int,
+        context: String,
+    ) {
+        if (isProbeContext(context)) return
+        synchronized(adaptiveLock) {
+            if (adaptiveGeneration != generation || adaptiveEpoch != issuedEpoch || adaptiveCap <= 0) {
+                return
+            }
+            val configured = module.config.batchSize.coerceIn(5, 50)
+            val currentCap = minOf(configured, adaptiveCap)
+            if (sliceSize < currentCap) return
+            val stage1Cap = batchCapForStage(configured, 1)
+            val stage2Cap = batchCapForStage(configured, ADAPTIVE_STAGE_MAX)
+            if (currentCap >= stage1Cap) return
+
+            adaptiveSuccessStreak++
+            if (adaptiveSuccessStreak < RECOVERY_SUCCESS_STREAK) return
+
+            val targetCap = if (currentCap < stage2Cap) stage2Cap else stage1Cap
+            val targetStage = if (targetCap <= stage2Cap) ADAPTIVE_STAGE_MAX else 1
+            adaptiveCap = targetCap
+            adaptiveStage = targetStage
+            adaptiveEpoch++
+            adaptiveSuccessStreak = 0
+            logD(
+                TAG,
+                "Adaptive batch cap stepped up: gen=$generation stage=$adaptiveStage cap=$targetCap " +
+                    "(configured=$configured)",
+            )
+            AlignDiag.warn {
+                "adaptive_batch_cap_recovered gen=$generation stage=$adaptiveStage cap=$targetCap " +
+                    "configured=$configured"
+            }
+        }
+    }
+
     private fun isProbeContext(context: String): Boolean =
         context == "probe" || context.endsWith(" probe")
 
@@ -208,7 +253,6 @@ object TranslationManager {
         ) { normalizedSource, uncached ->
             val configuredBatchSize = module.config.batchSize.coerceIn(5, 50)
             val normalizedAll = texts.map { CaptionCue.normalize(it) }.filter { it.isNotEmpty() }
-            val stage2Cap = batchCapForStage(configuredBatchSize, ADAPTIVE_STAGE_MAX)
             var allSubBatchesSucceeded = true
             var cursor = 0
 
@@ -239,7 +283,6 @@ object TranslationManager {
                     generation = generation,
                     issuedStage = snapshot.stage,
                     issuedEpoch = snapshot.epoch,
-                    recoveryCap = stage2Cap,
                     onTranslated = onTranslated,
                 )
                 if (!sliceSucceeded) {
@@ -277,7 +320,6 @@ object TranslationManager {
         generation: Long,
         issuedStage: Int,
         issuedEpoch: Int,
-        recoveryCap: Int,
         onTranslated: (original: String, translated: String) -> Unit,
     ): Boolean {
         val useSingleDirectly = slice.size == 1 ||
@@ -289,11 +331,12 @@ object TranslationManager {
                 normalizedSource = normalizedSource,
                 targetLanguage = targetLanguage,
                 generation = generation,
+                notifyDegrade = false,
                 onTranslated = onTranslated,
             )
         }
 
-        var splitRecoveryCap = recoveryCap
+        var splitRecoveryCap = slice.size - 1
         val primaryResult: List<String>? = try {
             executeWithRetry(generation) {
                 translateBatchOnce(
@@ -309,13 +352,19 @@ object TranslationManager {
         } catch (e: BatchAlignmentException) {
             logW(TAG, "Batch alignment rejected ($context, lines=${slice.size}, stage=$issuedStage): ${e.message}")
             val steppedCap = advanceAdaptiveCap(generation, issuedEpoch, slice.size)
-            splitRecoveryCap = minOf(recoveryCap, steppedCap)
+            splitRecoveryCap = minOf(steppedCap, slice.size - 1)
             null
         }
 
         if (!isGenerationActive(generation)) return false
 
         if (primaryResult != null) {
+            recordPrimaryBatchSuccess(
+                generation = generation,
+                issuedEpoch = issuedEpoch,
+                sliceSize = slice.size,
+                context = context,
+            )
             slice.forEachIndexed { index, original ->
                 val translated = primaryResult.getOrNull(index).orEmpty()
                 if (translated.isNotBlank()) {
@@ -453,6 +502,7 @@ object TranslationManager {
             normalizedSource = normalizedSource,
             targetLanguage = targetLanguage,
             generation = generation,
+            notifyDegrade = true,
             onTranslated = onTranslated,
         )
     }
@@ -463,10 +513,13 @@ object TranslationManager {
         normalizedSource: String,
         targetLanguage: String,
         generation: Long,
+        notifyDegrade: Boolean = true,
         onTranslated: (original: String, translated: String) -> Unit,
     ): Boolean {
         if (!isGenerationActive(generation) || TokenUsageTracker.isDailyBudgetExceeded()) return false
-        DegradeNotifier.notifyFallbackToSingleLine(lines.size)
+        if (notifyDegrade) {
+            DegradeNotifier.notifyFallbackToSingleLine(lines.size)
+        }
         var allSucceeded = true
         var consecutiveFailures = 0
         for ((idx, original) in lines.withIndex()) {
