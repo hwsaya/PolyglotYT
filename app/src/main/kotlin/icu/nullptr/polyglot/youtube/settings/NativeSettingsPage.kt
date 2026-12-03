@@ -53,6 +53,7 @@ internal class NativeSettingsPage(
     fun onHostRootReloaded(newFragment: Any, newRootScreen: Any) {
         val activeKey = currentScreen?.node?.key
         val sameFragment = (fragment === newFragment)
+        val hostOverwroteActiveScreen = (currentScreen?.screen === newRootScreen)
         val captured = captureScrollAnchor()
         if (captured != null && (pendingAnchor == null || captured.rowIndex > 0 || captured.topOffset != 0)) {
             pendingAnchor = captured
@@ -66,6 +67,7 @@ internal class NativeSettingsPage(
             restoreActiveAfterHostReload(
                 activeKey = activeKey,
                 sameFragment = sameFragment,
+                hostOverwroteActiveScreen = hostOverwroteActiveScreen,
                 allowRetry = true,
             )
         }
@@ -76,11 +78,16 @@ internal class NativeSettingsPage(
     private fun restoreActiveAfterHostReload(
         activeKey: String,
         sameFragment: Boolean,
+        hostOverwroteActiveScreen: Boolean,
         allowRetry: Boolean,
     ) {
         val active = currentScreen ?: return
         val screenBefore = adapter.preferenceScreenOrNull(fragment)
-        val alreadyShowingOurs = sameFragment && screenBefore === active.screen
+        val alreadyShowingOurs = sameFragment &&
+            !hostOverwroteActiveScreen &&
+            screenBefore === active.screen &&
+            screenBefore !== rootScreen &&
+            screenMatchesActiveContent(screenBefore, active)
         if (alreadyShowingOurs) {
             logD(
                 TAG,
@@ -97,12 +104,14 @@ internal class NativeSettingsPage(
         val rebuilt = renderScreen(targetNode) ?: return
         val shown = adapter.showPreferenceScreen(fragment, rebuilt.screen)
         val screenAfter = adapter.preferenceScreenOrNull(fragment)
-        val verified = (screenAfter === rebuilt.screen)
+        val verified = screenAfter === rebuilt.screen &&
+            screenAfter !== rootScreen &&
+            screenMatchesActiveContent(screenAfter, rebuilt)
         logD(
             TAG,
-            "onHostRootReloaded: sameFragment=$sameFragment, screenBefore=${screenTag(screenBefore)}, " +
-                "target=${screenTag(rebuilt.screen)}, showReturned=$shown, " +
-                "screenAfter=${screenTag(screenAfter)}, verified=$verified, allowRetry=$allowRetry",
+            "onHostRootReloaded: sameFragment=$sameFragment, hostOverwroteActive=$hostOverwroteActiveScreen, " +
+                "screenBefore=${screenTag(screenBefore)}, target=${screenTag(rebuilt.screen)}, " +
+                "showReturned=$shown, screenAfter=${screenTag(screenAfter)}, verified=$verified, allowRetry=$allowRetry",
         )
         currentScreen = rebuilt
         toolbarTitle.show(rebuilt.node.title)
@@ -125,23 +134,38 @@ internal class NativeSettingsPage(
             pendingVerifyRunnable = null
             val active = currentScreen ?: return@Runnable
             val liveScreen = adapter.preferenceScreenOrNull(fragment)
-            if (liveScreen === active.screen) {
+            val contentOk = liveScreen != null &&
+                liveScreen === active.screen &&
+                liveScreen !== rootScreen &&
+                screenMatchesActiveContent(liveScreen, active)
+            if (contentOk) {
                 logD(TAG, "onHostRootReloaded 100ms verify OK: screen=${screenTag(liveScreen)}")
                 return@Runnable
             }
             logW(
                 TAG,
                 "onHostRootReloaded 100ms verify MISMATCH: live=${screenTag(liveScreen)}, " +
-                    "expected=${screenTag(active.screen)} -> retrying fresh re-attach",
+                    "expected=${screenTag(active.screen)}, contentMatches=${screenMatchesActiveContent(liveScreen, active)} " +
+                    "-> retrying fresh re-attach",
             )
             restoreActiveAfterHostReload(
                 activeKey = activeKey,
                 sameFragment = false,
+                hostOverwroteActiveScreen = true,
                 allowRetry = false,
             )
         }
         pendingVerifyRunnable = verify
         mainHandler.postDelayed(verify, VERIFY_DELAY_MS)
+    }
+
+    private fun screenMatchesActiveContent(screen: Any?, active: ScreenState): Boolean {
+        if (screen == null) return false
+        if (adapter.findPreferenceWithKey(screen, ENTRY_KEY, classes) != null) {
+            return false
+        }
+        val expectedKey = active.rows.firstOrNull()?.node?.key ?: return true
+        return adapter.findPreferenceWithKey(screen, expectedKey, classes) != null
     }
 
     private fun cancelPendingReloadCallbacks() {
@@ -155,6 +179,8 @@ internal class NativeSettingsPage(
         if (screen == null) return "null"
         val id = Integer.toHexString(System.identityHashCode(screen))
         val role = when {
+            screen === rootScreen && screen === currentScreen?.screen ->
+                "hostRoot==polyglot(${currentScreen?.node?.key})"
             screen === rootScreen -> "hostRoot"
             screen === currentScreen?.screen -> "polyglot(${currentScreen?.node?.key})"
             else -> screen.javaClass.simpleName
@@ -522,16 +548,47 @@ internal class NativeSettingsPage(
     }
 
     private fun findScrollableListView(root: View): ViewGroup? {
-        if (root is ViewGroup) {
-            if (extractScrollToPositionWithOffset(root) != null) return root
-            for (i in 0 until root.childCount) {
-                findScrollableListView(root.getChildAt(i))?.let { return it }
+        var fallback: ViewGroup? = null
+        fun walk(v: View): ViewGroup? {
+            if (v is ViewGroup) {
+                if (v.javaClass.isRecyclerViewHierarchy() && extractScrollToPositionWithOffset(v) != null) {
+                    return v
+                }
+                if (fallback == null && !v.javaClass.isStandardPlatformContainer() && extractScrollToPositionWithOffset(v) != null) {
+                    fallback = v
+                }
+                for (i in 0 until v.childCount) {
+                    walk(v.getChildAt(i))?.let { return it }
+                }
             }
+            return null
         }
-        return null
+        return walk(root) ?: fallback
+    }
+
+    private fun Class<*>.isRecyclerViewHierarchy(): Boolean {
+        var clazz: Class<*>? = this
+        while (clazz != null) {
+            if (clazz.name.contains("RecyclerView", ignoreCase = true)) {
+                return true
+            }
+            clazz = clazz.superclass
+        }
+        return false
+    }
+
+    private fun Class<*>.isStandardPlatformContainer(): Boolean {
+        val name = this.name
+        return name.startsWith("android.widget.") || name.startsWith("android.view.")
+    }
+
+    private fun Class<*>.isPlatformUtilityType(): Boolean {
+        val name = this.name
+        return name.startsWith("android.") || name.startsWith("java.") || name.startsWith("javax.")
     }
 
     private fun extractScrollToPositionWithOffset(viewGroup: ViewGroup): ScrollMethodBinding? {
+        if (viewGroup.javaClass.isStandardPlatformContainer()) return null
         val getters = viewGroup.javaClass.methodsInHierarchy().filter { method ->
             !Modifier.isStatic(method.modifiers) &&
                 method.parameterCount == 0 &&
@@ -539,25 +596,36 @@ internal class NativeSettingsPage(
                 method.returnType != Any::class.java &&
                 method.returnType != String::class.java &&
                 !View::class.java.isAssignableFrom(method.returnType) &&
-                !Context::class.java.isAssignableFrom(method.returnType)
+                !Context::class.java.isAssignableFrom(method.returnType) &&
+                !method.returnType.isPlatformUtilityType()
         }
+        var fallbackBinding: ScrollMethodBinding? = null
         for (getter in getters) {
             val candidate = runCatching {
                 getter.isAccessible = true
                 getter.invoke(viewGroup)
             }.getOrNull() ?: continue
-            val scrollMethod = candidate.javaClass.methodsInHierarchy().firstOrNull { method ->
+            if (candidate.javaClass.isPlatformUtilityType()) continue
+            val methods = candidate.javaClass.methodsInHierarchy().filter { method ->
                 !Modifier.isStatic(method.modifiers) &&
                     Modifier.isPublic(method.modifiers) &&
                     method.returnType == Void.TYPE &&
                     method.parameterTypes.size == 2 &&
                     method.parameterTypes[0] == Integer.TYPE &&
                     method.parameterTypes[1] == Integer.TYPE
-            } ?: continue
-            scrollMethod.isAccessible = true
-            return ScrollMethodBinding(candidate, scrollMethod)
+            }.toList()
+            val exact = methods.firstOrNull { it.name == "scrollToPositionWithOffset" }
+            if (exact != null) {
+                exact.isAccessible = true
+                return ScrollMethodBinding(candidate, exact)
+            }
+            if (fallbackBinding == null && methods.isNotEmpty()) {
+                val chosen = methods.first()
+                chosen.isAccessible = true
+                fallbackBinding = ScrollMethodBinding(candidate, chosen)
+            }
         }
-        return null
+        return fallbackBinding
     }
 
     private fun registerSystemBackCallback() {

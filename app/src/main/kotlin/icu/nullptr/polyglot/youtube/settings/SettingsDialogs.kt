@@ -2,8 +2,10 @@ package icu.nullptr.polyglot.youtube.settings
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Handler
 import android.text.InputType
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -35,7 +37,7 @@ internal class SettingsDialogs(
     fun openSelectionDialog(node: SelectionSettingsNode) {
         val labels = node.options.map { it.label as CharSequence }.toTypedArray()
         val checkedIndex = node.options.indexOfFirst { it.value == node.selectedValue() }
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(node.title)
             .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
                 val option = node.options.getOrNull(which) ?: return@setSingleChoiceItems
@@ -52,7 +54,7 @@ internal class SettingsDialogs(
     }
 
     fun openTextInputDialog(node: TextSettingsNode) {
-        val dialogContext = dialogContext()
+        val dialogContext = themedDialogContext()
         val input = EditText(dialogContext).apply {
             inputType = node.inputType
             if (node.multiLine) {
@@ -96,7 +98,7 @@ internal class SettingsDialogs(
     }
 
     private fun showHookStatusDialog() {
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.hook_status_warning_title))
             .setMessage(HookStatus.detailMessage())
             .setPositiveButton(android.R.string.ok, null)
@@ -118,7 +120,7 @@ internal class SettingsDialogs(
                 )
             }
         }
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.openai_presets_title))
             .setItems(items) { _, slot ->
                 openPresetSlotActionDialog(slot, presets[slot]?.name)
@@ -137,7 +139,7 @@ internal class SettingsDialogs(
                 add(module.res.getString(R.string.preset_action_clear))
             }
         }
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.preset_slot_title, slot + 1))
             .setItems(actions.toTypedArray()) { _, which ->
                 val chosen = actions[which]
@@ -146,7 +148,7 @@ internal class SettingsDialogs(
                         val applied = ConfigTransfer.applySlot(slot)
                         if (applied != null) {
                             Toast.makeText(
-                                dialogContext(),
+                                baseContext(),
                                 module.res.getString(R.string.preset_applied_toast, applied.name),
                                 Toast.LENGTH_SHORT,
                             ).show()
@@ -159,7 +161,7 @@ internal class SettingsDialogs(
                     module.res.getString(R.string.preset_action_clear) -> {
                         ConfigTransfer.clearSlot(slot)
                         Toast.makeText(
-                            dialogContext(),
+                            baseContext(),
                             module.res.getString(R.string.preset_cleared_toast, slot + 1),
                             Toast.LENGTH_SHORT,
                         ).show()
@@ -172,7 +174,7 @@ internal class SettingsDialogs(
     }
 
     private fun openSavePresetNameDialog(slot: Int, existingName: String?) {
-        val dialogContext = dialogContext()
+        val dialogContext = themedDialogContext()
         val defaultName = existingName ?: module.config.openAiModel.ifBlank { "Preset ${slot + 1}" }
         val input = EditText(dialogContext).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -187,7 +189,7 @@ internal class SettingsDialogs(
                 val name = input.text?.toString().orEmpty()
                 ConfigTransfer.saveCurrentToSlot(slot, name)
                 Toast.makeText(
-                    dialogContext(),
+                    baseContext(),
                     module.res.getString(R.string.preset_saved_toast, slot + 1),
                     Toast.LENGTH_SHORT,
                 ).show()
@@ -204,7 +206,7 @@ internal class SettingsDialogs(
             module.res.getString(R.string.export_config_safe_option),
             module.res.getString(R.string.export_config_full_option),
         )
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.export_config_title))
             .setItems(options) { _, which ->
                 exportConfig(includeSecrets = (which == 1))
@@ -214,7 +216,7 @@ internal class SettingsDialogs(
     }
 
     private fun exportConfig(includeSecrets: Boolean) {
-        val appContext = dialogContext().applicationContext
+        val appContext = baseContext().applicationContext
         Thread(
             {
                 val result = ConfigTransfer.exportToClipboardAndDownloads(
@@ -229,14 +231,14 @@ internal class SettingsDialogs(
                             R.string.export_config_success_safe
                         }
                         Toast.makeText(
-                            dialogContext(),
+                            baseContext(),
                             module.res.getString(msgRes, path),
                             Toast.LENGTH_LONG,
                         ).show()
                     }.onFailure { error ->
                         val reason = error.message ?: "Unknown error"
                         Toast.makeText(
-                            dialogContext(),
+                            baseContext(),
                             module.res.getString(R.string.export_config_failed, reason),
                             Toast.LENGTH_LONG,
                         ).show()
@@ -248,8 +250,8 @@ internal class SettingsDialogs(
     }
 
     private fun openImportConfigDialog() {
-        val dialogContext = dialogContext()
-        val prefill = ConfigTransfer.readClipboardJsonOrEmpty(dialogContext)
+        val dialogContext = themedDialogContext()
+        val prefill = ConfigTransfer.readClipboardJsonOrEmpty(baseContext())
         val input = EditText(dialogContext).apply {
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -273,7 +275,7 @@ internal class SettingsDialogs(
                 ConfigTransfer.importFromJson(raw)
                     .onSuccess { count ->
                         Toast.makeText(
-                            dialogContext(),
+                            baseContext(),
                             module.res.getString(R.string.import_config_success, count),
                             Toast.LENGTH_SHORT,
                         ).show()
@@ -282,7 +284,7 @@ internal class SettingsDialogs(
                     .onFailure { error ->
                         val reason = error.message ?: "Invalid JSON"
                         Toast.makeText(
-                            dialogContext(),
+                            baseContext(),
                             module.res.getString(R.string.import_config_failed, reason),
                             Toast.LENGTH_LONG,
                         ).show()
@@ -298,14 +300,14 @@ internal class SettingsDialogs(
         val stats = TranslationCache.stats()
         if (stats.entryCount <= 0L) {
             Toast.makeText(
-                dialogContext(),
+                baseContext(),
                 module.res.getString(R.string.local_cache_empty),
                 Toast.LENGTH_SHORT,
             ).show()
             return
         }
         val sizeText = formatBytes(stats.sizeBytes)
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.clear_local_cache))
             .setMessage(
                 module.res.getString(
@@ -317,7 +319,7 @@ internal class SettingsDialogs(
             .setPositiveButton(module.res.getString(R.string.confirm_clear_action)) { _, _ ->
                 val cleared = TranslationCache.clear()
                 Toast.makeText(
-                    dialogContext(),
+                    baseContext(),
                     module.res.getString(R.string.clear_local_cache_done, cleared),
                     Toast.LENGTH_SHORT,
                 ).show()
@@ -328,7 +330,7 @@ internal class SettingsDialogs(
     }
 
     private fun showTokenUsageDialog() {
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.token_usage_title))
             .setMessage(PromptSettings.tokenUsageDetailMessage())
             .setPositiveButton(android.R.string.ok, null)
@@ -339,13 +341,13 @@ internal class SettingsDialogs(
     }
 
     private fun confirmResetTokenUsage() {
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.token_usage_reset))
             .setMessage(module.res.getString(R.string.token_usage_reset_confirm_message))
             .setPositiveButton(module.res.getString(R.string.token_usage_reset)) { _, _ ->
                 TokenUsageTracker.reset()
                 Toast.makeText(
-                    dialogContext(),
+                    baseContext(),
                     module.res.getString(R.string.token_usage_reset_done),
                     Toast.LENGTH_SHORT,
                 ).show()
@@ -356,21 +358,21 @@ internal class SettingsDialogs(
     }
 
     private fun exportDebugLog() {
-        val appContext = dialogContext().applicationContext
+        val appContext = baseContext().applicationContext
         Thread(
             {
                 val result = FileLogger.exportToDownloads(appContext)
                 mainHandler.post {
                     result.onSuccess { path ->
                         Toast.makeText(
-                            dialogContext(),
+                            baseContext(),
                             module.res.getString(R.string.export_debug_log_success, path),
                             Toast.LENGTH_LONG,
                         ).show()
                     }.onFailure { error ->
                         val reason = error.message ?: "Unknown error"
                         Toast.makeText(
-                            dialogContext(),
+                            baseContext(),
                             module.res.getString(R.string.export_debug_log_failed, reason),
                             Toast.LENGTH_LONG,
                         ).show()
@@ -385,20 +387,20 @@ internal class SettingsDialogs(
         val stats = FileLogger.stats()
         if (!stats.exists) {
             Toast.makeText(
-                dialogContext(),
+                baseContext(),
                 module.res.getString(R.string.debug_log_empty),
                 Toast.LENGTH_SHORT,
             ).show()
             return
         }
         val sizeText = formatBytes(stats.sizeBytes)
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(module.res.getString(R.string.clear_debug_log))
             .setMessage(module.res.getString(R.string.clear_debug_log_confirm_message, sizeText))
             .setPositiveButton(module.res.getString(R.string.confirm_clear_action)) { _, _ ->
                 FileLogger.clear()
                 Toast.makeText(
-                    dialogContext(),
+                    baseContext(),
                     module.res.getString(R.string.clear_debug_log_done),
                     Toast.LENGTH_SHORT,
                 ).show()
@@ -411,14 +413,14 @@ internal class SettingsDialogs(
     private fun testConnectivity() {
         if (!connectivityTestRunning.compareAndSet(false, true)) {
             Toast.makeText(
-                dialogContext(),
+                baseContext(),
                 module.res.getString(R.string.connectivity_test_running),
                 Toast.LENGTH_SHORT,
             ).show()
             return
         }
         Toast.makeText(
-            dialogContext(),
+            baseContext(),
             module.res.getString(R.string.connectivity_test_running),
             Toast.LENGTH_SHORT,
         ).show()
@@ -444,7 +446,7 @@ internal class SettingsDialogs(
             is ConnectivityTestResult.Failure ->
                 module.res.getString(R.string.connectivity_test_failed_title) to result.message.compactForDialog()
         }
-        AlertDialog.Builder(dialogContext())
+        AlertDialog.Builder(themedDialogContext())
             .setTitle(title)
             .setMessage(message)
             .setPositiveButton(android.R.string.ok, null)
@@ -481,7 +483,19 @@ internal class SettingsDialogs(
             else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
         }
 
-    private fun dialogContext(): Context = dialogContextProvider()
+    private fun baseContext(): Context = dialogContextProvider()
+
+    private fun themedDialogContext(): Context {
+        val base = baseContext()
+        val isNight = (base.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val themeRes = if (isNight) {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        }
+        return ContextThemeWrapper(base, themeRes)
+    }
 
     private fun Context.dp(value: Int): Int =
         (value * resources.displayMetrics.density).roundToInt()
