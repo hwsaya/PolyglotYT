@@ -266,6 +266,20 @@ internal object CustomSettingsNodes {
                     },
                     onChanged = { module.config.bilingualStyleEnabled = it },
                 ),
+                SwitchSettingsNode(
+                    key = "$ENTRY_KEY.subtitle_center_align_enabled",
+                    title = module.res.getString(R.string.subtitle_center_align_enabled),
+                    icon = SettingsIcon.SubtitleStyle,
+                    checked = { module.config.subtitleCenterAlignEnabled },
+                    summary = {
+                        if (module.config.subtitleCenterAlignEnabled) {
+                            module.res.getString(R.string.subtitle_center_align_enabled_summary)
+                        } else {
+                            module.res.getString(R.string.disabled)
+                        }
+                    },
+                    onChanged = { module.config.subtitleCenterAlignEnabled = it },
+                ),
                 SelectionSettingsNode(
                     key = "$ENTRY_KEY.openai_translation_mode",
                     title = module.res.getString(R.string.openai_translation_mode),

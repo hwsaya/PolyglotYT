@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.stream.JsonReader
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.settings.GlossaryEntry
@@ -18,6 +19,7 @@ import icu.nullptr.polyglot.translate.readResponseBodyOrThrow
 import icu.nullptr.polyglot.translate.useTracked
 import icu.nullptr.polyglot.util.AlignDiag
 import icu.nullptr.polyglot.util.DegradeNotifier
+import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -92,10 +94,11 @@ object OpenAICompatibleTranslator : Translator {
     }
 
     private const val BATCH_STATIC_RULES =
-        "Translate ONLY numbered lines in [Translate] with strict 1-to-1 alignment. " +
+        "Translate ONLY numbered lines in [Translate] with strict 1-to-1 line alignment. " +
             "Never translate or borrow from [Prev]. " +
-            "If a cue ends mid-phrase, you may finish only that phrase using the start of the next line inside [Translate] " +
-            "(never cross a sentence or merge lines), then continue the next line without repeating. " +
+            "Translate ONLY the content present in each line: never pull words or phrases from the next line into the current line, " +
+            "never merge lines, and never omit content from the current line. " +
+            "If a line ends mid-sentence, leave its translation naturally open at the same point. " +
             "Reply ONLY with a JSON object {\"1\":\"...\",...} with non-empty values for every key; no markdown."
 
     private fun buildBatchRequestBody(request: TranslationRequest, glossary: List<GlossaryEntry>): String {
@@ -217,6 +220,21 @@ object OpenAICompatibleTranslator : Translator {
         }
     }
 
+    private val markdownFenceRegex = Regex("^```(?:json)?\\s*([\\s\\S]*?)\\s*```$", RegexOption.IGNORE_CASE)
+
+    private fun parseJsonElement(raw: String): JsonElement? {
+        runCatching { JsonParser.parseString(raw) }.getOrNull()?.let { return it }
+        return runCatching {
+            val reader = JsonReader(StringReader(raw)).apply { isLenient = true }
+            JsonParser.parseReader(reader)
+        }.getOrNull()
+    }
+
+    private fun stripMarkdownFence(content: String): String {
+        val trimmed = content.trim()
+        return markdownFenceRegex.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.trim() ?: trimmed
+    }
+
     private fun parseBatchTranslation(
         body: String,
         originalTexts: List<String>,
@@ -224,13 +242,11 @@ object OpenAICompatibleTranslator : Translator {
         contextAfterCount: Int,
     ): List<String> {
         val expected = originalTexts.size
-        val content = parseTranslation(body, lineCount = expected)
+        val content = stripMarkdownFence(parseTranslation(body, lineCount = expected))
         val objStart = content.indexOf('{')
         val objEnd = content.lastIndexOf('}')
         if (objStart >= 0 && objEnd > objStart) {
-            val parsedObj = runCatching {
-                JsonParser.parseString(content.substring(objStart, objEnd + 1))
-            }.getOrNull()
+            val parsedObj = parseJsonElement(content.substring(objStart, objEnd + 1))
             if (parsedObj != null && parsedObj.isJsonObject) {
                 val result = extractLinesFromElement(
                     obj = parsedObj.asJsonObject,
@@ -244,9 +260,7 @@ object OpenAICompatibleTranslator : Translator {
         val arrStart = content.indexOf('[')
         val arrEnd = content.lastIndexOf(']')
         if (arrStart >= 0 && arrEnd > arrStart) {
-            val parsedArr = runCatching {
-                JsonParser.parseString(content.substring(arrStart, arrEnd + 1))
-            }.getOrNull()
+            val parsedArr = parseJsonElement(content.substring(arrStart, arrEnd + 1))
             if (parsedArr != null && parsedArr.isJsonArray) {
                 val result = extractLinesFromArray(
                     array = parsedArr.asJsonArray,
@@ -256,6 +270,14 @@ object OpenAICompatibleTranslator : Translator {
                 )
                 if (result.any { it.isNotBlank() }) return result
             }
+        }
+        AlignDiag.warn {
+            val compact = content.replace(Regex("\\s+"), " ").trim()
+            val head = compact.take(120).replace('"', '\'')
+            val tail = if (compact.length > 120) compact.takeLast(80).replace('"', '\'') else ""
+            "batch_parse_invalid_json expected=$expected contentLen=${content.length} " +
+                "ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount " +
+                "head=\"$head\" tail=\"$tail\""
         }
         throw IllegalArgumentException("Batch translation response contains no valid JSON")
     }

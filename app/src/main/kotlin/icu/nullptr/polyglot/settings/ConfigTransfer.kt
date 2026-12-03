@@ -231,6 +231,7 @@ object ConfigTransfer {
             addProperty("skipLanguages", cfg.skipLanguages)
             addProperty("subtitleMode", cfg.subtitleMode)
             addProperty("bilingualStyleEnabled", cfg.bilingualStyleEnabled)
+            addProperty("subtitleCenterAlignEnabled", cfg.subtitleCenterAlignEnabled)
             addProperty("requestTimeoutMs", cfg.requestTimeoutMs)
             addProperty("maxRetries", cfg.maxRetries)
             addProperty("microsoftEndpoint", cfg.microsoftEndpoint)
@@ -349,6 +350,7 @@ object ConfigTransfer {
             root.optStringOrNull("skipLanguages")?.let { cfg.skipLanguages = it; applied++ }
             root.optStringOrNull("subtitleMode")?.let { cfg.subtitleMode = it; applied++ }
             root.optBoolOrNull("bilingualStyleEnabled")?.let { cfg.bilingualStyleEnabled = it; applied++ }
+            root.optBoolOrNull("subtitleCenterAlignEnabled")?.let { cfg.subtitleCenterAlignEnabled = it; applied++ }
             root.optIntOrNull("requestTimeoutMs")?.let { cfg.requestTimeoutMs = it; applied++ }
             root.optIntOrNull("maxRetries")?.let { cfg.maxRetries = it; applied++ }
             root.optStringOrNull("microsoftEndpoint")?.let { cfg.microsoftEndpoint = it; applied++ }

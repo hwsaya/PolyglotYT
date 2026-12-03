@@ -756,7 +756,14 @@ object TranslationManager {
             } catch (error: Throwable) {
                 lastError = error
                 if (attempt < maxRetries && isGenerationActive(generation)) {
-                    Thread.sleep(retryDelayMs(attempt))
+                    val delayMs = retryDelayMs(attempt)
+                    val errName = error.javaClass.simpleName
+                    val errMsg = error.message?.replace(Regex("\\s+"), " ")?.take(120).orEmpty()
+                    logW(TAG, "Translation attempt ${attempt + 1}/$maxRetries failed ($errName: $errMsg), retrying in ${delayMs}ms")
+                    AlignDiag.warn {
+                        "retry_attempt attempt=${attempt + 1}/$maxRetries delayMs=$delayMs error=$errName msg=\"$errMsg\""
+                    }
+                    Thread.sleep(delayMs)
                 }
             }
             attempt++

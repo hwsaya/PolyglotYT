@@ -1,7 +1,9 @@
 package icu.nullptr.polyglot.captions
 
+import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.style.AlignmentSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import icu.nullptr.polyglot.core.ConfigManager
@@ -19,17 +21,27 @@ object BilingualFormatter {
         }
 
         val styled = module.config.bilingualStyleEnabled
+        val centered = module.config.subtitleCenterAlignEnabled
         return when (module.config.subtitleMode) {
             ConfigManager.SUBTITLE_ORIGINAL_FIRST ->
-                if (styled) formatStyled(originalText, translatedText, originalFirst = true)
-                else "$originalText\n$translatedText"
+                if (styled || centered) {
+                    formatStyled(originalText, translatedText, originalFirst = true, styled = styled, centered = centered)
+                } else {
+                    "$originalText\n$translatedText"
+                }
 
             ConfigManager.SUBTITLE_TRANSLATION_FIRST ->
-                if (styled) formatStyled(originalText, translatedText, originalFirst = false)
-                else "$translatedText\n$originalText"
+                if (styled || centered) {
+                    formatStyled(originalText, translatedText, originalFirst = false, styled = styled, centered = centered)
+                } else {
+                    "$translatedText\n$originalText"
+                }
 
-            ConfigManager.SUBTITLE_TRANSLATION_ONLY -> translatedText
-            else -> translatedText
+            ConfigManager.SUBTITLE_TRANSLATION_ONLY ->
+                if (centered) applyCenterAlignment(SpannableStringBuilder(translatedText)) else translatedText
+
+            else ->
+                if (centered) applyCenterAlignment(SpannableStringBuilder(translatedText)) else translatedText
         }
     }
 
@@ -37,6 +49,8 @@ object BilingualFormatter {
         originalText: String,
         translatedText: String,
         originalFirst: Boolean,
+        styled: Boolean,
+        centered: Boolean,
     ): CharSequence {
         val builder = SpannableStringBuilder()
         if (originalFirst) {
@@ -45,21 +59,32 @@ object BilingualFormatter {
             val origEnd = builder.length
             builder.append('\n')
             builder.append(translatedText)
-            applySecondaryStyle(builder, origStart, origEnd)
+            if (styled) applySecondaryStyle(builder, origStart, origEnd)
         } else {
             builder.append(translatedText)
             builder.append('\n')
             val origStart = builder.length
             builder.append(originalText)
             val origEnd = builder.length
-            applySecondaryStyle(builder, origStart, origEnd)
+            if (styled) applySecondaryStyle(builder, origStart, origEnd)
         }
-        return builder
+        return if (centered) applyCenterAlignment(builder) else builder
     }
 
     private fun applySecondaryStyle(builder: SpannableStringBuilder, start: Int, end: Int) {
         if (end <= start) return
         builder.setSpan(RelativeSizeSpan(SECONDARY_SCALE), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         builder.setSpan(ForegroundColorSpan(SECONDARY_COLOR), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    private fun applyCenterAlignment(builder: SpannableStringBuilder): SpannableStringBuilder {
+        if (builder.isEmpty()) return builder
+        builder.setSpan(
+            AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER),
+            0,
+            builder.length,
+            Spanned.SPAN_INCLUSIVE_INCLUSIVE,
+        )
+        return builder
     }
 }

@@ -14,6 +14,7 @@ class ConfigManager(context: Context, directory: File) {
     var skipLanguages: String by Pref("skip_languages", "")
     var subtitleMode: String by Pref("bilingual_order", SUBTITLE_ORIGINAL_FIRST)
     var bilingualStyleEnabled: Boolean by Pref("bilingual_style_enabled", false)
+    var subtitleCenterAlignEnabled: Boolean by Pref("subtitle_center_align_enabled", true)
     var requestTimeoutMs: Int by Pref("request_timeout_ms", 30000)
     var maxRetries: Int by Pref("max_retries", 1)
     var microsoftEndpoint: String by Pref(

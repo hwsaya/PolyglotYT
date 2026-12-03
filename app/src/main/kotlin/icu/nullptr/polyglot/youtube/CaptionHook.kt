@@ -35,6 +35,7 @@ object CaptionHook : BaseHook {
     private val session = CaptionSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rendererStates = WeakHashMap<Any, RendererState>()
+    private val originalHorizontalPaddings = WeakHashMap<View, Pair<Int, Int>>()
     private val rendererSequence = AtomicLong(0L)
     private val applyingTranslatedText = ThreadLocal.withInitial { false }
 
@@ -104,13 +105,15 @@ object CaptionHook : BaseHook {
                 if (applyingTranslatedText.get() == true) {
                     return@hook chain.proceed()
                 }
+                val thisObject = chain.thisObject ?: return@hook chain.proceed()
                 if (!module.config.enabled) {
+                    restoreSubtitleHorizontalPadding(thisObject)
                     return@hook chain.proceed()
                 }
-                val thisObject = chain.thisObject ?: return@hook chain.proceed()
                 if (!thisObject.javaClass.hasInstanceFieldAssignableTo(Editable::class.java)) {
                     return@hook chain.proceed()
                 }
+                applySubtitleHorizontalPadding(thisObject)
                 val original = chain.getArg(0) as? CharSequence
                     ?: return@hook chain.proceed()
                 val normalizedOriginal = CaptionCue.normalize(original.toString())
@@ -472,6 +475,33 @@ object CaptionHook : BaseHook {
         }
     }
 
+    private fun applySubtitleHorizontalPadding(renderer: Any) {
+        val view = renderer as? View ?: return
+        val original = synchronized(originalHorizontalPaddings) {
+            originalHorizontalPaddings.getOrPut(view) { view.paddingLeft to view.paddingRight }
+        }
+        if (module.config.subtitleCenterAlignEnabled) {
+            val minPadPx = (SUBTITLE_HORIZONTAL_PADDING_DP * view.resources.displayMetrics.density + 0.5f).toInt()
+            val targetLeft = maxOf(original.first, minPadPx)
+            val targetRight = maxOf(original.second, minPadPx)
+            if (view.paddingLeft != targetLeft || view.paddingRight != targetRight) {
+                view.setPadding(targetLeft, view.paddingTop, targetRight, view.paddingBottom)
+            }
+        } else if (view.paddingLeft != original.first || view.paddingRight != original.second) {
+            view.setPadding(original.first, view.paddingTop, original.second, view.paddingBottom)
+        }
+    }
+
+    private fun restoreSubtitleHorizontalPadding(renderer: Any) {
+        val view = renderer as? View ?: return
+        val original = synchronized(originalHorizontalPaddings) {
+            originalHorizontalPaddings[view]
+        } ?: return
+        if (view.paddingLeft != original.first || view.paddingRight != original.second) {
+            view.setPadding(original.first, view.paddingTop, original.second, view.paddingBottom)
+        }
+    }
+
     private fun invokeRenderer(
         renderer: Any,
         method: Method,
@@ -480,6 +510,7 @@ object CaptionHook : BaseHook {
         originalLength: Int,
     ) {
         runCatching {
+            applySubtitleHorizontalPadding(renderer)
             withApplyingTranslatedText {
                 method.invoke(renderer, text)
             }
@@ -582,6 +613,7 @@ object CaptionHook : BaseHook {
     private const val EDITABLE_TYPE = "android.text.Editable"
     private const val SPARSE_ARRAY_TYPE = "android.util.SparseArray"
     private const val RENDERER_STATE_TTL_MS = 2_000L
+    private const val SUBTITLE_HORIZONTAL_PADDING_DP = 20f
 
     private data class RendererState(
         val method: Method,

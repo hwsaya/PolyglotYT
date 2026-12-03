@@ -86,6 +86,8 @@
     <string name="json_invalid">JSON 格式无效，已忽略</string>
     <string name="bilingual_style_enabled">双语字幕样式区分</string>
     <string name="bilingual_style_enabled_summary">次要原文缩小并略微淡化（0.85x）</string>
+    <string name="subtitle_center_align_enabled">字幕居中对齐与左右留白</string>
+    <string name="subtitle_center_align_enabled_summary">原文与译文视觉居中，并在左右两端保持固定间距</string>
     <string name="local_cache_enabled">本地翻译缓存</string>
     <string name="clear_local_cache">清空翻译缓存</string>
     <string name="local_cache_empty">暂无缓存</string>
