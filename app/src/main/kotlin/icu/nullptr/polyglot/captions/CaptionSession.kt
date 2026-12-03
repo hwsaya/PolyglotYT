@@ -2,13 +2,16 @@ package icu.nullptr.polyglot.captions
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 class CaptionSession {
     private val translations = ConcurrentHashMap<String, String>()
     private val observedCues = ConcurrentHashMap<String, CaptionCue>()
+    private val observedCueOrder = ConcurrentHashMap<String, Long>()
     private val renderedTexts = ConcurrentHashMap<String, Long>()
     private val observedCueCounter = AtomicInteger(0)
+    private val observedSequence = AtomicLong(0L)
 
     fun translationFor(original: String?): String? {
         if (original == null) return null
@@ -42,12 +45,18 @@ class CaptionSession {
             } else {
                 Long.MAX_VALUE
             }
+            val endsWith = cueText.endsWith(normalized)
+            val order = observedCueOrder[cueText] ?: 0L
             val existing = candidatesByText[cueText]
-            if (existing == null || distance < existing.distance) {
+            if (existing == null || distance < existing.distance ||
+                (distance == existing.distance && order > existing.observedOrder)
+            ) {
                 candidatesByText[cueText] = CandidateCue(
                     translation = CaptionTranslation(cueText, translated),
                     startMs = cue.startMs,
                     distance = distance,
+                    endsWith = endsWith,
+                    observedOrder = order,
                 )
             }
         }
@@ -61,19 +70,54 @@ class CaptionSession {
                 ambiguous = false,
             )
         }
-        val sorted = candidatesByText.values.sortedBy { it.distance }
+        val allCandidates = candidatesByText.values.toList()
+        val hasValidTimeAnchor = nearStartMs >= 0L && allCandidates.any { it.distance != Long.MAX_VALUE }
+        if (hasValidTimeAnchor) {
+            val sorted = allCandidates.sortedWith(
+                compareBy<CandidateCue> { it.distance }
+                    .thenByDescending { it.endsWith }
+                    .thenByDescending { it.observedOrder },
+            )
+            val best = sorted[0]
+            val second = sorted[1]
+            if (best.distance == second.distance &&
+                best.endsWith == second.endsWith &&
+                best.observedOrder == second.observedOrder
+            ) {
+                return ContainingLookupResult(
+                    match = null,
+                    candidateCount = allCandidates.size,
+                    ambiguous = true,
+                )
+            }
+            return ContainingLookupResult(
+                match = best.translation,
+                candidateCount = allCandidates.size,
+                ambiguous = false,
+            )
+        }
+        val endsWithCandidates = allCandidates.filter { it.endsWith }
+        val pool = if (endsWithCandidates.isNotEmpty()) endsWithCandidates else allCandidates
+        if (pool.size == 1) {
+            return ContainingLookupResult(
+                match = pool[0].translation,
+                candidateCount = allCandidates.size,
+                ambiguous = false,
+            )
+        }
+        val sorted = pool.sortedByDescending { it.observedOrder }
         val best = sorted[0]
         val second = sorted[1]
-        if (best.distance == Long.MAX_VALUE || best.distance == second.distance) {
+        if (best.observedOrder == second.observedOrder) {
             return ContainingLookupResult(
                 match = null,
-                candidateCount = sorted.size,
+                candidateCount = allCandidates.size,
                 ambiguous = true,
             )
         }
         return ContainingLookupResult(
             match = best.translation,
-            candidateCount = sorted.size,
+            candidateCount = allCandidates.size,
             ambiguous = false,
         )
     }
@@ -86,12 +130,16 @@ class CaptionSession {
     fun clear() {
         translations.clear()
         observedCues.clear()
+        observedCueOrder.clear()
         renderedTexts.clear()
         observedCueCounter.set(0)
+        observedSequence.set(0L)
     }
 
     fun observeCue(cue: CaptionCue): Boolean {
-        if (cue.normalizedText().isEmpty()) return false
+        val normalized = cue.normalizedText()
+        if (normalized.isEmpty()) return false
+        observedCueOrder[normalized] = observedSequence.incrementAndGet()
         val previous = observedCues.putIfAbsent(cue.cacheKey(), cue)
         if (previous == null) {
             observedCueCounter.incrementAndGet()
@@ -143,6 +191,8 @@ class CaptionSession {
         val translation: CaptionTranslation,
         val startMs: Long,
         val distance: Long,
+        val endsWith: Boolean,
+        val observedOrder: Long,
     )
 
     private companion object {

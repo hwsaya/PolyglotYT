@@ -60,7 +60,7 @@ object TranslationScheduler {
     private var timelineTextSet: Set<String> = emptySet()
     private var chunks: List<SubtitleChunk> = emptyList()
     private var cueIndexByText: Map<String, List<Int>> = emptyMap()
-    private var playbackMs: Long = 0L
+    private var playbackMs: Long = CaptionCue.UNKNOWN_TIME_MS
     private var firstRenderMs: Long = 0L
     private var probeDispatched: Boolean = false
     private var probeEndCueIndex: Int = -1
@@ -347,19 +347,34 @@ object TranslationScheduler {
         }
     }
 
-    fun onCaptionTrackChanged(languageChanged: Boolean, disabled: Boolean) {
-        synchronized(lock) {
+    fun onCaptionTrackChanged(
+        languageChanged: Boolean,
+        disabled: Boolean,
+        resolvedFromAuto: Boolean = false,
+    ): Boolean {
+        return synchronized(lock) {
             if (disabled) {
                 captionsDisabled = true
                 cancelActiveWorkLocked()
                 logD(TAG, "Captions disabled by user; cancelled pending translations")
-                return
+                return@synchronized false
             }
             captionsDisabled = false
-            if (languageChanged) {
-                resetSessionLocked(clearSession = true)
-                logD(TAG, "Caption language changed; reset translation session")
+            if (!languageChanged) return@synchronized false
+            if (resolvedFromAuto) {
+                val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
+                val originLanguage = CaptionLanguageState.currentOriginLanguage()
+                if (shouldSkipByLanguage(sourceLanguage, originLanguage)) {
+                    resetSessionLocked(clearSession = true)
+                    logD(TAG, "Caption language resolved from auto to skipped ($sourceLanguage); reset translation session")
+                    return@synchronized true
+                }
+                logD(TAG, "Caption language resolved from auto ($sourceLanguage); preserved translation session")
+                return@synchronized false
             }
+            resetSessionLocked(clearSession = true)
+            logD(TAG, "Caption language changed; reset translation session")
+            true
         }
     }
 
@@ -610,7 +625,7 @@ object TranslationScheduler {
         timelineTextSet = emptySet()
         chunks = emptyList()
         cueIndexByText = emptyMap()
-        playbackMs = 0L
+        playbackMs = CaptionCue.UNKNOWN_TIME_MS
         firstRenderMs = 0L
         probeDispatched = false
         probeEndCueIndex = -1
@@ -844,11 +859,13 @@ object TranslationScheduler {
             return closestCueIndexLocked(indices, nearMs)
         }
         if (timelineCues.isEmpty()) return -1
-        val anchorIdx = estimateCueIndexByTimeLocked(nearMs)
-        val localStart = maxOf(0, anchorIdx - LOCAL_FALLBACK_WINDOW_RADIUS)
-        val localEnd = minOf(timelineCues.lastIndex, anchorIdx + LOCAL_FALLBACK_WINDOW_RADIUS)
-        val localMatch = findSubstringMatchInRangeLocked(normalizedText, nearMs, localStart, localEnd)
-        if (localMatch >= 0) return localMatch
+        if (nearMs >= 0L) {
+            val anchorIdx = estimateCueIndexByTimeLocked(nearMs)
+            val localStart = maxOf(0, anchorIdx - LOCAL_FALLBACK_WINDOW_RADIUS)
+            val localEnd = minOf(timelineCues.lastIndex, anchorIdx + LOCAL_FALLBACK_WINDOW_RADIUS)
+            val localMatch = findSubstringMatchInRangeLocked(normalizedText, nearMs, localStart, localEnd)
+            if (localMatch >= 0) return localMatch
+        }
         return findSubstringMatchInRangeLocked(normalizedText, nearMs, 0, timelineCues.lastIndex)
     }
 
@@ -874,21 +891,31 @@ object TranslationScheduler {
     ): Int {
         var bestIdx = -1
         var bestDist = Long.MAX_VALUE
+        var bestEndsWith = false
         for (i in startIdx..endIdx) {
             val cue = timelineCues[i]
             val cueText = cue.normalizedText()
             if (!cueText.contains(normalizedText)) continue
-            val dist = if (cue.startMs >= 0L) abs(cue.startMs - nearMs) else Long.MAX_VALUE / 2
-            if (bestIdx < 0 || dist < bestDist) {
+            val endsWith = cueText.endsWith(normalizedText)
+            val dist = if (nearMs >= 0L && cue.startMs >= 0L) {
+                abs(cue.startMs - nearMs)
+            } else {
+                Long.MAX_VALUE / 2
+            }
+            val isBetter = bestIdx < 0 ||
+                dist < bestDist ||
+                (dist == bestDist && endsWith && !bestEndsWith)
+            if (isBetter) {
                 bestIdx = i
                 bestDist = dist
+                bestEndsWith = endsWith
             }
         }
         return bestIdx
     }
 
     private fun closestCueIndexLocked(indices: List<Int>, nearMs: Long): Int {
-        if (indices.size == 1) return indices[0]
+        if (indices.size == 1 || nearMs < 0L) return indices[0]
         var bestIdx = indices[0]
         var bestDist = Long.MAX_VALUE
         for (idx in indices) {

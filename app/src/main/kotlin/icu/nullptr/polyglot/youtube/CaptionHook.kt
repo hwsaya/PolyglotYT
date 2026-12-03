@@ -302,12 +302,14 @@ object CaptionHook : BaseHook {
     }
 
     private fun Any.toCaptionCue(): CaptionCue? {
-        val text = instanceFieldValues()
+        val texts = instanceFieldValues()
             .filterIsInstance<CharSequence>()
             .map { CaptionCue.normalize(it.toString()) }
             .filter { it.isNotEmpty() }
-            .maxByOrNull { it.length }
-            ?: return null
+        if (texts.any { it.startsWith("LithoView:") }) {
+            return null
+        }
+        val text = texts.maxByOrNull { it.length } ?: return null
         return CaptionCue(
             videoId = "",
             startMs = firstInstanceFieldValue<Long>() ?: CaptionCue.UNKNOWN_TIME_MS,
@@ -378,11 +380,12 @@ object CaptionHook : BaseHook {
 
     private fun observeCaptionTrack(track: Any?, source: String) {
         val update = CaptionLanguageState.inspectCaptionTrack(track, source)
-        TranslationScheduler.onCaptionTrackChanged(
+        val shouldClearRenderers = TranslationScheduler.onCaptionTrackChanged(
             languageChanged = update.languageChanged,
             disabled = update.captionsDisabled,
+            resolvedFromAuto = update.resolvedFromAuto,
         )
-        if (!update.languageChanged) return
+        if (!shouldClearRenderers) return
         synchronized(rendererStates) {
             rendererStates.clear()
         }

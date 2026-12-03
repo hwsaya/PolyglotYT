@@ -34,6 +34,7 @@ object CaptionLanguageState {
     data class TrackUpdate(
         val languageChanged: Boolean,
         val captionsDisabled: Boolean,
+        val resolvedFromAuto: Boolean = false,
     )
 
     fun currentSourceLanguage(): String {
@@ -120,7 +121,11 @@ object CaptionLanguageState {
             }
         }
         logD(TAG, "Detected YouTube caption language: $previous -> $language$urlDetail from $source")
-        return TrackUpdate(languageChanged = previous != language, captionsDisabled = false)
+        return TrackUpdate(
+            languageChanged = previous != language,
+            captionsDisabled = false,
+            resolvedFromAuto = previous == AUTO_LANGUAGE && language != AUTO_LANGUAGE,
+        )
     }
 
     private data class CaptionTrackInfo(
