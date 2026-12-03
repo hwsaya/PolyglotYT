@@ -17,7 +17,7 @@ object TranslationCache {
     private const val TAG = "TranslationCache"
     private const val DB_NAME = "translation_cache.db"
     private const val TABLE = "translations"
-    private const val BATCH_CACHE_VERSION = "v2"
+    private const val BATCH_CACHE_VERSION = "v3"
     private const val MAX_ENTRIES = 10_000
     private const val PRUNE_TARGET = 9_000
     private const val PRUNE_CHECK_INTERVAL = 100

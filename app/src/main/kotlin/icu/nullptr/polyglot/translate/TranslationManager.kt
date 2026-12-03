@@ -17,15 +17,29 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 
 object TranslationManager {
     const val TAG = "TranslationManager"
     const val MIN_TIMEOUT_MS = 5_000
     const val BASE_RETRY_DELAY_MS = 750L
 
+    private const val ADAPTIVE_STAGE_MAX = 2
+    private const val STAGE1_RATIO = 0.65
+    private const val STAGE1_MIN = 5
+    private const val STAGE1_MAX = 12
+    private const val STAGE2_RATIO = 0.40
+    private const val STAGE2_MIN = 4
+    private const val STAGE2_MAX = 6
+    private const val SUB_BATCH_CONTEXT_BEFORE = 2
+
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val activeConnections = ConcurrentHashMap<HttpURLConnection, Long>()
     private val currentGeneration = AtomicLong(0L)
+
+    private val adaptiveLock = Any()
+    private var adaptiveGeneration = -1L
+    private var adaptiveStage = 0
 
     private val urgentExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Urgent"))
     private val prefetchExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Prefetch"))
@@ -35,6 +49,10 @@ object TranslationManager {
 
     fun cancelAll(newGeneration: Long) {
         currentGeneration.set(newGeneration)
+        synchronized(adaptiveLock) {
+            adaptiveGeneration = newGeneration
+            adaptiveStage = 0
+        }
         inFlight.clear()
         val toAbort = ArrayList<HttpURLConnection>()
         val iterator = activeConnections.entries.iterator()
@@ -72,6 +90,43 @@ object TranslationManager {
         activeConnections.remove(connection)
     }
 
+    private fun currentAdaptiveStage(generation: Long): Int =
+        synchronized(adaptiveLock) {
+            if (adaptiveGeneration != generation) {
+                adaptiveGeneration = generation
+                adaptiveStage = 0
+            }
+            adaptiveStage
+        }
+
+    private fun advanceAdaptiveStage(generation: Long, issuedStage: Int): Int =
+        synchronized(adaptiveLock) {
+            if (adaptiveGeneration != generation) {
+                adaptiveGeneration = generation
+                adaptiveStage = 0
+            }
+            if (adaptiveStage == issuedStage && adaptiveStage < ADAPTIVE_STAGE_MAX) {
+                adaptiveStage++
+                val configured = module.config.batchSize.coerceIn(5, 50)
+                val newCap = batchCapForStage(configured, adaptiveStage)
+                logD(TAG, "Adaptive batch cap stepped down: gen=$generation stage=$adaptiveStage cap=$newCap (configured=$configured)")
+                AlignDiag.warn {
+                    "adaptive_batch_cap gen=$generation stage=$adaptiveStage cap=$newCap configured=$configured"
+                }
+            }
+            adaptiveStage
+        }
+
+    private fun batchCapForStage(configured: Int, stage: Int): Int {
+        val stage1 = (configured * STAGE1_RATIO).roundToInt().coerceIn(STAGE1_MIN, STAGE1_MAX)
+        val stage2 = (configured * STAGE2_RATIO).roundToInt().coerceIn(STAGE2_MIN, STAGE2_MAX)
+        return when {
+            stage <= 0 -> configured
+            stage == 1 -> minOf(configured, stage1)
+            else -> minOf(configured, stage1, stage2)
+        }
+    }
+
     fun translateBatchAsync(
         texts: List<String>,
         context: String,
@@ -95,106 +150,175 @@ object TranslationManager {
             onComplete = onComplete,
             failureLabel = "Batch translation",
         ) { normalizedSource, uncached ->
-            var alignmentRejected = false
-            var primarySource = "batch"
-            val results: List<String>? = try {
-                executeWithRetry(generation) {
-                    translateBatchOnce(
-                        texts = uncached,
-                        context = context,
-                        sourceLanguage = normalizedSource,
-                        targetLanguage = targetLanguage,
-                        contextBefore = contextBefore,
-                        contextAfter = contextAfter,
-                        generation = generation,
-                    )
+            val configuredBatchSize = module.config.batchSize.coerceIn(5, 50)
+            val normalizedAll = texts.map { CaptionCue.normalize(it) }.filter { it.isNotEmpty() }
+            val stage2Cap = batchCapForStage(configuredBatchSize, ADAPTIVE_STAGE_MAX)
+            var allSubBatchesSucceeded = true
+            var cursor = 0
+
+            while (cursor < uncached.size) {
+                if (!isGenerationActive(generation)) return@submitTranslationJob false
+                if (TokenUsageTracker.isDailyBudgetExceeded()) {
+                    DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
+                    return@submitTranslationJob false
                 }
-            } catch (e: BatchAlignmentException) {
-                logW(TAG, "Batch alignment rejected ($context, lines=${uncached.size}): ${e.message}")
-                if ((contextBefore.isNotEmpty() || contextAfter.isNotEmpty()) &&
-                    isGenerationActive(generation) &&
-                    !TokenUsageTracker.isDailyBudgetExceeded()
-                ) {
-                    AlignDiag.warn {
-                        "batch_alignment_fallback action=retry_no_context lines=${uncached.size} context=$context"
-                    }
-                    runCatching {
-                        primarySource = "batch_no_ctx_retry"
+                val issuedStage = currentAdaptiveStage(generation)
+                val effectiveCap = batchCapForStage(configuredBatchSize, issuedStage)
+                val end = minOf(cursor + effectiveCap, uncached.size)
+                val slice = uncached.subList(cursor, end)
+                val sliceContextBefore = resolveSubBatchContextBefore(
+                    cursor = cursor,
+                    slice = slice,
+                    normalizedAll = normalizedAll,
+                    uncached = uncached,
+                    initialContextBefore = contextBefore,
+                )
+
+                val sliceSucceeded = translateBatchSlice(
+                    slice = slice,
+                    sliceContextBefore = sliceContextBefore,
+                    context = context,
+                    normalizedSource = normalizedSource,
+                    targetLanguage = targetLanguage,
+                    generation = generation,
+                    issuedStage = issuedStage,
+                    recoveryCap = stage2Cap,
+                    onTranslated = onTranslated,
+                )
+                if (!sliceSucceeded) {
+                    allSubBatchesSucceeded = false
+                }
+                cursor = end
+            }
+            allSubBatchesSucceeded
+        }
+
+    private fun resolveSubBatchContextBefore(
+        cursor: Int,
+        slice: List<String>,
+        normalizedAll: List<String>,
+        uncached: List<String>,
+        initialContextBefore: List<String>,
+    ): List<String> {
+        if (cursor == 0) return initialContextBefore
+        val firstLine = slice.firstOrNull() ?: return emptyList()
+        val idxInAll = normalizedAll.indexOf(firstLine)
+        if (idxInAll > 0) {
+            val from = maxOf(0, idxInAll - SUB_BATCH_CONTEXT_BEFORE)
+            return normalizedAll.subList(from, idxInAll)
+        }
+        val from = maxOf(0, cursor - SUB_BATCH_CONTEXT_BEFORE)
+        return uncached.subList(from, cursor)
+    }
+
+    private fun translateBatchSlice(
+        slice: List<String>,
+        sliceContextBefore: List<String>,
+        context: String,
+        normalizedSource: String,
+        targetLanguage: String,
+        generation: Long,
+        issuedStage: Int,
+        recoveryCap: Int,
+        onTranslated: (original: String, translated: String) -> Unit,
+    ): Boolean {
+        if (slice.size == 1) {
+            return translateFallbackLinesIndividually(
+                lines = slice,
+                context = context,
+                normalizedSource = normalizedSource,
+                targetLanguage = targetLanguage,
+                generation = generation,
+                onTranslated = onTranslated,
+            )
+        }
+
+        val primaryResult: List<String>? = try {
+            executeWithRetry(generation) {
+                translateBatchOnce(
+                    texts = slice,
+                    context = context,
+                    sourceLanguage = normalizedSource,
+                    targetLanguage = targetLanguage,
+                    contextBefore = sliceContextBefore,
+                    contextAfter = emptyList(),
+                    generation = generation,
+                )
+            }
+        } catch (e: BatchAlignmentException) {
+            logW(TAG, "Batch alignment rejected ($context, lines=${slice.size}, stage=$issuedStage): ${e.message}")
+            advanceAdaptiveStage(generation, issuedStage)
+            null
+        }
+
+        if (!isGenerationActive(generation)) return false
+
+        if (primaryResult != null) {
+            slice.forEachIndexed { index, original ->
+                val translated = primaryResult.getOrNull(index).orEmpty()
+                if (translated.isNotBlank()) {
+                    logAlignedResult(
+                        source = "batch",
+                        index = index + 1,
+                        original = original,
+                        translated = translated,
+                        fromCache = false,
+                    )
+                    TranslationCache.put(normalizedSource, targetLanguage, original, translated)
+                    onTranslated(original, translated)
+                }
+            }
+            return true
+        }
+
+        if (TokenUsageTracker.isDailyBudgetExceeded()) {
+            DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
+            return false
+        }
+
+        val stillMissed = ArrayList<String>()
+        if (slice.size > recoveryCap) {
+            AlignDiag.warn {
+                "batch_alignment_fallback action=split_sub_batches lines=${slice.size} cap=$recoveryCap context=$context"
+            }
+            var subStart = 0
+            while (subStart < slice.size) {
+                if (!isGenerationActive(generation) || TokenUsageTracker.isDailyBudgetExceeded()) {
+                    return false
+                }
+                val subEnd = minOf(subStart + recoveryCap, slice.size)
+                val subSlice = slice.subList(subStart, subEnd)
+                val subContextBefore = if (subStart == 0) {
+                    sliceContextBefore
+                } else {
+                    slice.subList(maxOf(0, subStart - SUB_BATCH_CONTEXT_BEFORE), subStart)
+                }
+                if (subSlice.size == 1) {
+                    stillMissed.addAll(subSlice)
+                } else {
+                    val recovered = runCatching {
                         translateBatchOnce(
-                            texts = uncached,
+                            texts = subSlice,
                             context = context,
                             sourceLanguage = normalizedSource,
                             targetLanguage = targetLanguage,
-                            contextBefore = emptyList(),
+                            contextBefore = subContextBefore,
                             contextAfter = emptyList(),
                             generation = generation,
                         )
                     }.onFailure { retryError ->
                         logW(
                             TAG,
-                            "No-context batch retry failed ($context, lines=${uncached.size}), falling back to single-line",
+                            "Alignment recovery sub-batch failed ($context, lines=${subSlice.size}), falling back to single-line",
                             retryError,
                         )
-                        alignmentRejected = true
                     }.getOrNull()
-                } else {
-                    AlignDiag.warn {
-                        "batch_alignment_fallback action=single_line_direct lines=${uncached.size} context=$context"
-                    }
-                    alignmentRejected = true
-                    null
-                }
-            }
-
-            if (!isGenerationActive(generation)) return@submitTranslationJob false
-
-            val missed = ArrayList<String>()
-            val stillMissed = ArrayList<String>()
-
-            if (results != null) {
-                uncached.forEachIndexed { index, original ->
-                    val translated = results.getOrNull(index).orEmpty()
-                    if (translated.isNotBlank()) {
-                        logAlignedResult(
-                            source = primarySource,
-                            index = index + 1,
-                            original = original,
-                            translated = translated,
-                            fromCache = false,
-                        )
-                        TranslationCache.put(normalizedSource, targetLanguage, original, translated)
-                        onTranslated(original, translated)
-                    } else {
-                        missed.add(original)
-                    }
-                }
-            } else if (alignmentRejected) {
-                stillMissed.addAll(uncached)
-            } else {
-                return@submitTranslationJob false
-            }
-
-            if (!alignmentRejected &&
-                missed.size >= 2 &&
-                isGenerationActive(generation) &&
-                !TokenUsageTracker.isDailyBudgetExceeded()
-            ) {
-                runCatching {
-                    val retryResults = translateBatchOnce(
-                        texts = missed,
-                        context = context,
-                        sourceLanguage = normalizedSource,
-                        targetLanguage = targetLanguage,
-                        contextBefore = emptyList(),
-                        contextAfter = emptyList(),
-                        generation = generation,
-                    )
-                    if (isGenerationActive(generation)) {
-                        missed.forEachIndexed { idx, original ->
-                            val translated = retryResults.getOrNull(idx).orEmpty()
+                    if (recovered != null && isGenerationActive(generation)) {
+                        subSlice.forEachIndexed { idx, original ->
+                            val translated = recovered.getOrNull(idx).orEmpty()
                             if (translated.isNotBlank()) {
                                 logAlignedResult(
-                                    source = "mini_batch_retry",
+                                    source = "batch_split_retry",
                                     index = idx + 1,
                                     original = original,
                                     translated = translated,
@@ -206,61 +330,124 @@ object TranslationManager {
                                 stillMissed.add(original)
                             }
                         }
-                        val recovered = missed.size - stillMissed.size
-                        logD(TAG, "Mini-batch retry recovered $recovered/${missed.size} missed line(s) ($context)")
+                    } else {
+                        stillMissed.addAll(subSlice)
                     }
-                }.onFailure { e ->
-                    logW(TAG, "Missed-line mini-batch retry failed, lines=${missed.size}", e)
-                    stillMissed.addAll(missed)
                 }
-            } else if (!alignmentRejected && missed.size == 1) {
-                stillMissed.addAll(missed)
+                subStart = subEnd
             }
-
-            var fallbackSucceeded = true
-            if (stillMissed.isNotEmpty() && isGenerationActive(generation) &&
-                !TokenUsageTracker.isDailyBudgetExceeded()
-            ) {
-                DegradeNotifier.notifyFallbackToSingleLine(stillMissed.size)
-                var consecutiveFailures = 0
-                for ((idx, original) in stillMissed.withIndex()) {
-                    if (!isGenerationActive(generation) || TokenUsageTracker.isDailyBudgetExceeded()) break
-                    val translated = runCatching {
-                        translateOnce(
-                            text = original,
-                            context = context,
-                            sourceLanguage = normalizedSource,
-                            targetLanguage = targetLanguage,
-                            timeoutMs = module.config.requestTimeoutMs.coerceAtLeast(MIN_TIMEOUT_MS),
-                            generation = generation,
-                        )
-                    }.onFailure { e ->
-                        consecutiveFailures++
-                        if (isGenerationActive(generation)) {
-                            logW(TAG, "Single-line fallback failed, length=${original.length}", e)
-                        }
-                    }.getOrNull()
-                    if (!translated.isNullOrBlank()) {
-                        consecutiveFailures = 0
+        } else if (sliceContextBefore.isNotEmpty()) {
+            AlignDiag.warn {
+                "batch_alignment_fallback action=retry_no_context lines=${slice.size} context=$context"
+            }
+            val recovered = runCatching {
+                translateBatchOnce(
+                    texts = slice,
+                    context = context,
+                    sourceLanguage = normalizedSource,
+                    targetLanguage = targetLanguage,
+                    contextBefore = emptyList(),
+                    contextAfter = emptyList(),
+                    generation = generation,
+                )
+            }.onFailure { retryError ->
+                logW(
+                    TAG,
+                    "No-context alignment retry failed ($context, lines=${slice.size}), falling back to single-line",
+                    retryError,
+                )
+            }.getOrNull()
+            if (recovered != null && isGenerationActive(generation)) {
+                slice.forEachIndexed { idx, original ->
+                    val translated = recovered.getOrNull(idx).orEmpty()
+                    if (translated.isNotBlank()) {
                         logAlignedResult(
-                            source = "single_fallback",
+                            source = "batch_no_ctx_retry",
                             index = idx + 1,
                             original = original,
                             translated = translated,
                             fromCache = false,
                         )
                         TranslationCache.put(normalizedSource, targetLanguage, original, translated)
-                        if (isGenerationActive(generation)) {
-                            onTranslated(original, translated)
-                        }
-                    } else if (consecutiveFailures >= 2) {
-                        fallbackSucceeded = false
-                        break
+                        onTranslated(original, translated)
+                    } else {
+                        stillMissed.add(original)
                     }
                 }
+            } else {
+                stillMissed.addAll(slice)
             }
-            if (alignmentRejected) fallbackSucceeded else true
+        } else {
+            AlignDiag.warn {
+                "batch_alignment_fallback action=single_line_direct lines=${slice.size} context=$context"
+            }
+            stillMissed.addAll(slice)
         }
+
+        if (stillMissed.isEmpty()) return true
+        return translateFallbackLinesIndividually(
+            lines = stillMissed,
+            context = context,
+            normalizedSource = normalizedSource,
+            targetLanguage = targetLanguage,
+            generation = generation,
+            onTranslated = onTranslated,
+        )
+    }
+
+    private fun translateFallbackLinesIndividually(
+        lines: List<String>,
+        context: String,
+        normalizedSource: String,
+        targetLanguage: String,
+        generation: Long,
+        onTranslated: (original: String, translated: String) -> Unit,
+    ): Boolean {
+        if (!isGenerationActive(generation) || TokenUsageTracker.isDailyBudgetExceeded()) return false
+        DegradeNotifier.notifyFallbackToSingleLine(lines.size)
+        var allSucceeded = true
+        var consecutiveFailures = 0
+        for ((idx, original) in lines.withIndex()) {
+            if (!isGenerationActive(generation) || TokenUsageTracker.isDailyBudgetExceeded()) {
+                return false
+            }
+            val translated = runCatching {
+                translateOnce(
+                    text = original,
+                    context = context,
+                    sourceLanguage = normalizedSource,
+                    targetLanguage = targetLanguage,
+                    timeoutMs = module.config.requestTimeoutMs.coerceAtLeast(MIN_TIMEOUT_MS),
+                    generation = generation,
+                )
+            }.onFailure { e ->
+                consecutiveFailures++
+                if (isGenerationActive(generation)) {
+                    logW(TAG, "Single-line fallback failed, length=${original.length}", e)
+                }
+            }.getOrNull()
+            if (!translated.isNullOrBlank()) {
+                consecutiveFailures = 0
+                logAlignedResult(
+                    source = "single_fallback",
+                    index = idx + 1,
+                    original = original,
+                    translated = translated,
+                    fromCache = false,
+                )
+                TranslationCache.put(normalizedSource, targetLanguage, original, translated)
+                if (isGenerationActive(generation)) {
+                    onTranslated(original, translated)
+                }
+            } else {
+                allSucceeded = false
+                if (consecutiveFailures >= 2) {
+                    return false
+                }
+            }
+        }
+        return allSucceeded
+    }
 
     fun translateSliceIndividuallyAsync(
         texts: List<String>,

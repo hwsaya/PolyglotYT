@@ -28,7 +28,12 @@ object OpenAICompatibleTranslator : Translator {
     const val DEFAULT_MODEL = "gpt-4o-mini"
     val THINK_BLOCK = Regex("^<think>[\\s\\S]*?</think>")
     private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val MIN_DUP_CHECK_CHARS = 6
+    private const val TRANS_OVERLAP_THRESHOLD = 0.70
+    private const val ORIG_OVERLAP_MAX_FOR_DUP = 0.35
     private val lineKeyRegex = Regex("^\\s*(?:(?:line|item|no\\.?|#)\\s*[_:-]?\\s*)?(\\d+)\\s*[.):：]?\\s*$", RegexOption.IGNORE_CASE)
+    private val stripPunctSpaceRegex = Regex("[\\p{P}\\p{S}\\s]+")
+    private val wordSplitRegex = Regex("[\\p{P}\\p{S}\\s]+")
 
     override fun translate(request: TranslationRequest): TranslationResult {
         val matchedGlossary = GlossaryManager.matchForTexts(request.texts)
@@ -52,7 +57,7 @@ object OpenAICompatibleTranslator : Translator {
         val response = executePost(body, request)
         return parseBatchTranslation(
             body = response,
-            expected = request.texts.size,
+            originalTexts = request.texts,
             contextBeforeCount = request.contextBefore.size,
             contextAfterCount = request.contextAfter.size,
         )
@@ -87,11 +92,13 @@ object OpenAICompatibleTranslator : Translator {
     }
 
     private fun batchFormatRules(lineCount: Int): String =
-        "Translate ONLY the $lineCount numbered lines inside [Translate]. " +
-            "NEVER translate, number, or include lines from [Prev context - DO NOT translate or number] or [Next context - DO NOT translate or number]. " +
-            "Reply ONLY with a JSON object containing EXACTLY $lineCount numeric keys from \"1\" to \"$lineCount\", " +
-            "mapping each line number 1-to-1 to its translation, e.g. {\"1\":\"...\"}. " +
-            "Do NOT merge adjacent lines, do NOT skip or shift any line number, and output no markdown or explanations."
+        "Translate ONLY the $lineCount numbered lines inside [Translate], keeping strict 1-to-1 line alignment. " +
+            "NEVER translate, number, borrow from, or include lines from [Prev context - DO NOT translate or number]. " +
+            "Each line is a timed subtitle cue that may start or end mid-sentence: only if a line ends in the middle of an incomplete phrase, " +
+            "you may finish that phrase using the start of the immediately following numbered line inside [Translate] (never cross a sentence boundary or merge whole lines), " +
+            "and continue the next line from after the borrowed part without repeating it. " +
+            "Reply ONLY with a JSON object containing EXACTLY $lineCount non-empty numeric keys from \"1\" to \"$lineCount\", e.g. {\"1\":\"...\"}. " +
+            "NEVER leave any value empty, NEVER skip or shift line numbers, and output no markdown or explanations."
 
     private fun buildBatchRequestBody(request: TranslationRequest, glossary: List<GlossaryEntry>): String {
         val prompt = buildString {
@@ -212,10 +219,11 @@ object OpenAICompatibleTranslator : Translator {
 
     private fun parseBatchTranslation(
         body: String,
-        expected: Int,
+        originalTexts: List<String>,
         contextBeforeCount: Int,
         contextAfterCount: Int,
     ): List<String> {
+        val expected = originalTexts.size
         val content = parseTranslation(body, lineCount = expected)
         val objStart = content.indexOf('{')
         val objEnd = content.lastIndexOf('}')
@@ -226,7 +234,7 @@ object OpenAICompatibleTranslator : Translator {
             if (parsedObj != null && parsedObj.isJsonObject) {
                 val result = extractLinesFromElement(
                     obj = parsedObj.asJsonObject,
-                    expected = expected,
+                    originalTexts = originalTexts,
                     contextBeforeCount = contextBeforeCount,
                     contextAfterCount = contextAfterCount,
                 )
@@ -242,7 +250,7 @@ object OpenAICompatibleTranslator : Translator {
             if (parsedArr != null && parsedArr.isJsonArray) {
                 val result = extractLinesFromArray(
                     array = parsedArr.asJsonArray,
-                    expected = expected,
+                    originalTexts = originalTexts,
                     contextBeforeCount = contextBeforeCount,
                     contextAfterCount = contextAfterCount,
                 )
@@ -254,10 +262,11 @@ object OpenAICompatibleTranslator : Translator {
 
     private fun extractLinesFromElement(
         obj: JsonObject,
-        expected: Int,
+        originalTexts: List<String>,
         contextBeforeCount: Int,
         contextAfterCount: Int,
     ): List<String> {
+        val expected = originalTexts.size
         val mapped = MutableList(expected) { "" }
         val seenNumericLines = HashSet<Int>()
         val outOfRangeKeys = ArrayList<String>()
@@ -293,7 +302,7 @@ object OpenAICompatibleTranslator : Translator {
             if (nested.isJsonObject) {
                 return extractLinesFromElement(
                     obj = nested.asJsonObject,
-                    expected = expected,
+                    originalTexts = originalTexts,
                     contextBeforeCount = contextBeforeCount,
                     contextAfterCount = contextAfterCount,
                 )
@@ -301,7 +310,7 @@ object OpenAICompatibleTranslator : Translator {
             if (nested.isJsonArray) {
                 return extractLinesFromArray(
                     array = nested.asJsonArray,
-                    expected = expected,
+                    originalTexts = originalTexts,
                     contextBeforeCount = contextBeforeCount,
                     contextAfterCount = contextAfterCount,
                 )
@@ -309,22 +318,36 @@ object OpenAICompatibleTranslator : Translator {
         }
 
         val rawKeyCount = obj.size()
-        if (outOfRangeKeys.isNotEmpty() || duplicateKeys.isNotEmpty() || numericKeyCount > expected) {
+        val missingLines = findMissingNonBlankLines(originalTexts, mapped)
+        val filledCount = mapped.count { it.isNotBlank() }
+
+        if (outOfRangeKeys.isNotEmpty() || duplicateKeys.isNotEmpty() || numericKeyCount > expected || missingLines.isNotEmpty()) {
             AlignDiag.warn {
                 "batch_parse rejected=true expected=$expected rawKeyCount=$rawKeyCount " +
-                    "numericKeyCount=$numericKeyCount outOfRangeKeys=$outOfRangeKeys " +
-                    "duplicateKeys=$duplicateKeys nonNumericKeys=$nonNumericKeys " +
-                    "ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+                    "numericKeyCount=$numericKeyCount filled=$filledCount missingLines=$missingLines " +
+                    "outOfRangeKeys=$outOfRangeKeys duplicateKeys=$duplicateKeys " +
+                    "nonNumericKeys=$nonNumericKeys ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
             }
             throw BatchAlignmentException(
-                "Batch translation alignment mismatch: expected=$expected, " +
-                    "numericKeys=$numericKeyCount, outOfRange=$outOfRangeKeys, duplicates=$duplicateKeys",
+                "Batch translation alignment mismatch: expected=$expected, numericKeys=$numericKeyCount, " +
+                    "filled=$filledCount, missing=$missingLines, outOfRange=$outOfRangeKeys, duplicates=$duplicateKeys",
+            )
+        }
+
+        val suspiciousDupPair = findSuspiciousAdjacentDuplicate(originalTexts, mapped)
+        if (suspiciousDupPair != null) {
+            AlignDiag.warn {
+                "batch_parse rejected=true reason=adjacent_dup pair=${suspiciousDupPair.first}->${suspiciousDupPair.second} " +
+                    "expected=$expected filled=$filledCount ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+            }
+            throw BatchAlignmentException(
+                "Batch translation suspicious adjacent duplicate between lines ${suspiciousDupPair.first} and ${suspiciousDupPair.second}",
             )
         }
 
         AlignDiag.log {
             "batch_parse rejected=false expected=$expected rawKeyCount=$rawKeyCount " +
-                "numericKeyCount=$numericKeyCount filled=${mapped.count { it.isNotBlank() }} " +
+                "numericKeyCount=$numericKeyCount filled=$filledCount " +
                 "nonNumericKeys=$nonNumericKeys ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
         }
         return mapped
@@ -332,10 +355,11 @@ object OpenAICompatibleTranslator : Translator {
 
     private fun extractLinesFromArray(
         array: JsonArray,
-        expected: Int,
+        originalTexts: List<String>,
         contextBeforeCount: Int,
         contextAfterCount: Int,
     ): List<String> {
+        val expected = originalTexts.size
         if (array.size() != expected) {
             AlignDiag.warn {
                 "batch_parse_array rejected=true expected=$expected actualSize=${array.size()} " +
@@ -349,12 +373,89 @@ object OpenAICompatibleTranslator : Translator {
             val el = array[index]
             if (el != null && el.isJsonPrimitive) el.asString.trim() else ""
         }
+        val missingLines = findMissingNonBlankLines(originalTexts, mapped)
+        val filledCount = mapped.count { it.isNotBlank() }
+        if (missingLines.isNotEmpty()) {
+            AlignDiag.warn {
+                "batch_parse_array rejected=true expected=$expected filled=$filledCount " +
+                    "missingLines=$missingLines ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+            }
+            throw BatchAlignmentException(
+                "Batch translation array missing lines: expected=$expected, filled=$filledCount, missing=$missingLines",
+            )
+        }
+        val suspiciousDupPair = findSuspiciousAdjacentDuplicate(originalTexts, mapped)
+        if (suspiciousDupPair != null) {
+            AlignDiag.warn {
+                "batch_parse_array rejected=true reason=adjacent_dup pair=${suspiciousDupPair.first}->${suspiciousDupPair.second} " +
+                    "expected=$expected filled=$filledCount ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+            }
+            throw BatchAlignmentException(
+                "Batch translation array suspicious adjacent duplicate between lines ${suspiciousDupPair.first} and ${suspiciousDupPair.second}",
+            )
+        }
         AlignDiag.log {
             "batch_parse_array rejected=false expected=$expected actualSize=${array.size()} " +
-                "filled=${mapped.count { it.isNotBlank() }} " +
-                "ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+                "filled=$filledCount ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
         }
         return mapped
+    }
+
+    private fun findMissingNonBlankLines(originalTexts: List<String>, mapped: List<String>): List<Int> {
+        val missing = ArrayList<Int>()
+        for (i in originalTexts.indices) {
+            if (originalTexts[i].isNotBlank() && mapped.getOrNull(i).isNullOrBlank()) {
+                missing.add(i + 1)
+            }
+        }
+        return missing
+    }
+
+    private fun findSuspiciousAdjacentDuplicate(
+        originalTexts: List<String>,
+        mapped: List<String>,
+    ): Pair<Int, Int>? {
+        for (i in 1 until mapped.size) {
+            val prevTrans = stripPunctSpaceRegex.replace(mapped[i - 1], "").lowercase()
+            val currTrans = stripPunctSpaceRegex.replace(mapped[i], "").lowercase()
+            val minLen = minOf(prevTrans.length, currTrans.length)
+            if (minLen < MIN_DUP_CHECK_CHARS) continue
+            val isContained = prevTrans.contains(currTrans) || currTrans.contains(prevTrans)
+            val transOverlap = if (isContained) 1.0 else bigramOverlapCoeff(prevTrans, currTrans)
+            if (transOverlap < TRANS_OVERLAP_THRESHOLD) continue
+            val origOverlap = wordOverlapCoeff(originalTexts[i - 1], originalTexts[i])
+            if (origOverlap < ORIG_OVERLAP_MAX_FOR_DUP) {
+                return i to (i + 1)
+            }
+        }
+        return null
+    }
+
+    private fun bigramOverlapCoeff(a: String, b: String): Double {
+        if (a.length < 2 || b.length < 2) return 0.0
+        val setA = HashSet<String>(a.length)
+        for (i in 0 until a.length - 1) setA.add(a.substring(i, i + 2))
+        val setB = HashSet<String>(b.length)
+        for (i in 0 until b.length - 1) setB.add(b.substring(i, i + 2))
+        val minSize = minOf(setA.size, setB.size)
+        if (minSize == 0) return 0.0
+        var common = 0
+        for (gram in setA) {
+            if (gram in setB) common++
+        }
+        return common.toDouble() / minSize.toDouble()
+    }
+
+    private fun wordOverlapCoeff(a: String, b: String): Double {
+        val wordsA = wordSplitRegex.split(a.lowercase()).filter { it.length >= 2 }.toSet()
+        val wordsB = wordSplitRegex.split(b.lowercase()).filter { it.length >= 2 }.toSet()
+        val minSize = minOf(wordsA.size, wordsB.size)
+        if (minSize == 0) return 0.0
+        var common = 0
+        for (w in wordsA) {
+            if (w in wordsB) common++
+        }
+        return common.toDouble() / minSize.toDouble()
     }
 
     private fun extractLineNumber(key: String): Int? =

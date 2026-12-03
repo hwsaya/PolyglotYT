@@ -19,6 +19,10 @@ object TranslationScheduler {
     private const val EARLY_UNLOCK_MIN_ELAPSED_MS = 1_500L
     private const val CONTEXT_LINES_BEFORE = 2
     private const val CONTEXT_LINES_AFTER = 1
+    private const val SOFT_CUT_MIN_LINES = 4
+    private const val SOFT_CUT_LOOKBACK_LINES = 3
+    private const val SOFT_CUT_PAUSE_GAP_MS = 700L
+    private const val MAX_CHUNK_DURATION_MS = 30_000L
     private const val BASE_COOLDOWN_MS = 8_000L
     private const val MAX_COOLDOWN_MS = 30_000L
     private const val LOCAL_FALLBACK_WINDOW_RADIUS = 40
@@ -626,9 +630,8 @@ object TranslationScheduler {
         var start = 0
         var chunkIdx = 0
         while (start < sorted.size) {
-            val end = minOf(start + batchSize, sorted.size)
+            val end = chooseChunkEndLocked(sorted, start, batchSize)
             val before = sorted.subList(maxOf(0, start - CONTEXT_LINES_BEFORE), start).map { it.text }
-            val after = sorted.subList(end, minOf(sorted.size, end + CONTEXT_LINES_AFTER)).map { it.text }
             val spanStart = if (start == 0) 0L else maxOf(0L, sorted[start].startMs)
             val spanEnd = if (end < sorted.size) maxOf(spanStart, sorted[end].startMs - 1) else Long.MAX_VALUE
             builtChunks.add(
@@ -636,7 +639,7 @@ object TranslationScheduler {
                     index = chunkIdx++,
                     cues = sorted.subList(start, end),
                     contextBefore = before,
-                    contextAfter = after,
+                    contextAfter = emptyList(),
                     startMs = spanStart,
                     endMs = spanEnd,
                 ),
@@ -645,6 +648,49 @@ object TranslationScheduler {
         }
         chunks = builtChunks
         cueIndexByText = indexMap
+    }
+
+    private fun chooseChunkEndLocked(sorted: List<CaptionCue>, start: Int, batchSize: Int): Int {
+        val maxEnd = minOf(start + batchSize, sorted.size)
+        if (maxEnd >= sorted.size || maxEnd - start <= SOFT_CUT_MIN_LINES) {
+            return maxEnd
+        }
+        val firstStartMs = sorted[start].startMs
+        var durationEnd = maxEnd
+        if (firstStartMs >= 0L) {
+            for (idx in (start + SOFT_CUT_MIN_LINES) until maxEnd) {
+                val cueStart = sorted[idx].startMs
+                if (cueStart >= 0L && cueStart - firstStartMs >= MAX_CHUNK_DURATION_MS) {
+                    durationEnd = idx
+                    break
+                }
+            }
+        }
+        val hardEnd = minOf(maxEnd, durationEnd)
+        val windowStart = maxOf(start + SOFT_CUT_MIN_LINES, hardEnd - SOFT_CUT_LOOKBACK_LINES)
+        for (candidateEnd in hardEnd downTo windowStart) {
+            val lastCue = sorted[candidateEnd - 1]
+            if (endsWithSentencePunctuation(lastCue.text)) {
+                return candidateEnd
+            }
+            if (candidateEnd < sorted.size) {
+                val nextCue = sorted[candidateEnd]
+                if (lastCue.endMs >= 0L && nextCue.startMs >= 0L &&
+                    nextCue.startMs - lastCue.endMs >= SOFT_CUT_PAUSE_GAP_MS
+                ) {
+                    return candidateEnd
+                }
+            }
+        }
+        return hardEnd
+    }
+
+    private fun endsWithSentencePunctuation(text: String): Boolean {
+        val trimmed = text.trimEnd()
+        if (trimmed.isEmpty()) return false
+        val last = trimmed.last()
+        return last == '.' || last == '?' || last == '!' ||
+            last == '。' || last == '？' || last == '！' || last == '…'
     }
 
     private fun collectWindowChunksLocked(
@@ -858,8 +904,12 @@ object TranslationScheduler {
 
     private fun findChunkIndexForCueLocked(cueIndex: Int): Int {
         if (chunks.isEmpty() || cueIndex < 0) return -1
-        val batchSize = module.config.batchSize.coerceIn(5, 50)
-        return (cueIndex / batchSize).coerceIn(0, chunks.lastIndex)
+        var remaining = cueIndex
+        for ((index, chunk) in chunks.withIndex()) {
+            if (remaining < chunk.cues.size) return index
+            remaining -= chunk.cues.size
+        }
+        return chunks.lastIndex
     }
 
     private fun findChunkIndexForPlaybackLocked(positionMs: Long): Int {

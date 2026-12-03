@@ -210,6 +210,8 @@ object PromptSettings {
 
     fun batchSizeOptions(): List<SettingsOption> =
         listOf(
+            SettingsOption("6", module.res.getString(R.string.lines_count, 6)),
+            SettingsOption("8", module.res.getString(R.string.lines_count, 8)),
             SettingsOption("10", module.res.getString(R.string.lines_count, 10)),
             SettingsOption("15", module.res.getString(R.string.lines_count_recommended, 15)),
             SettingsOption("20", module.res.getString(R.string.lines_count, 20)),
