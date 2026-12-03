@@ -16,9 +16,12 @@ import icu.nullptr.polyglot.translate.TranslationResult
 import icu.nullptr.polyglot.translate.Translator
 import icu.nullptr.polyglot.translate.readResponseBodyOrThrow
 import icu.nullptr.polyglot.translate.useTracked
+import icu.nullptr.polyglot.util.AlignDiag
 import icu.nullptr.polyglot.util.DegradeNotifier
 import java.net.HttpURLConnection
 import java.net.URL
+
+class BatchAlignmentException(message: String) : IllegalStateException(message)
 
 object OpenAICompatibleTranslator : Translator {
     const val DEFAULT_ENDPOINT = "https://api.openai.com/v1/chat/completions"
@@ -47,7 +50,12 @@ object OpenAICompatibleTranslator : Translator {
     private fun translateBatch(request: TranslationRequest, glossary: List<GlossaryEntry>): List<String> {
         val body = buildBatchRequestBody(request, glossary)
         val response = executePost(body, request)
-        return parseBatchTranslation(response, request.texts.size)
+        return parseBatchTranslation(
+            body = response,
+            expected = request.texts.size,
+            contextBeforeCount = request.contextBefore.size,
+            contextAfterCount = request.contextAfter.size,
+        )
     }
 
     private fun translateOne(text: String, request: TranslationRequest, glossary: List<GlossaryEntry>): String {
@@ -79,9 +87,11 @@ object OpenAICompatibleTranslator : Translator {
     }
 
     private fun batchFormatRules(lineCount: Int): String =
-        "Reply ONLY with a JSON object containing ALL $lineCount keys from \"1\" to \"$lineCount\", " +
+        "Translate ONLY the $lineCount numbered lines inside [Translate]. " +
+            "NEVER translate, number, or include lines from [Prev context - DO NOT translate or number] or [Next context - DO NOT translate or number]. " +
+            "Reply ONLY with a JSON object containing EXACTLY $lineCount numeric keys from \"1\" to \"$lineCount\", " +
             "mapping each line number 1-to-1 to its translation, e.g. {\"1\":\"...\"}. " +
-            "Do NOT merge adjacent lines, do NOT skip any line number, and output no markdown or explanations."
+            "Do NOT merge adjacent lines, do NOT skip or shift any line number, and output no markdown or explanations."
 
     private fun buildBatchRequestBody(request: TranslationRequest, glossary: List<GlossaryEntry>): String {
         val prompt = buildString {
@@ -99,7 +109,7 @@ object OpenAICompatibleTranslator : Translator {
             }
             append("\n\n")
             if (request.contextBefore.isNotEmpty()) {
-                append("[Prev - ref only]\n")
+                append("[Prev context - DO NOT translate or number]\n")
                 request.contextBefore.forEach { append(it).append('\n') }
                 append('\n')
             }
@@ -108,7 +118,7 @@ object OpenAICompatibleTranslator : Translator {
                 append(index + 1).append(": ").append(line).append('\n')
             }
             if (request.contextAfter.isNotEmpty()) {
-                append("\n[Next - ref only]\n")
+                append("\n[Next context - DO NOT translate or number]\n")
                 request.contextAfter.forEach { append(it).append('\n') }
             }
         }.trimEnd()
@@ -200,7 +210,12 @@ object OpenAICompatibleTranslator : Translator {
         }
     }
 
-    private fun parseBatchTranslation(body: String, expected: Int): List<String> {
+    private fun parseBatchTranslation(
+        body: String,
+        expected: Int,
+        contextBeforeCount: Int,
+        contextAfterCount: Int,
+    ): List<String> {
         val content = parseTranslation(body, lineCount = expected)
         val objStart = content.indexOf('{')
         val objEnd = content.lastIndexOf('}')
@@ -209,7 +224,12 @@ object OpenAICompatibleTranslator : Translator {
                 JsonParser.parseString(content.substring(objStart, objEnd + 1))
             }.getOrNull()
             if (parsedObj != null && parsedObj.isJsonObject) {
-                val result = extractLinesFromElement(parsedObj.asJsonObject, expected)
+                val result = extractLinesFromElement(
+                    obj = parsedObj.asJsonObject,
+                    expected = expected,
+                    contextBeforeCount = contextBeforeCount,
+                    contextAfterCount = contextAfterCount,
+                )
                 if (result.any { it.isNotBlank() }) return result
             }
         }
@@ -220,40 +240,121 @@ object OpenAICompatibleTranslator : Translator {
                 JsonParser.parseString(content.substring(arrStart, arrEnd + 1))
             }.getOrNull()
             if (parsedArr != null && parsedArr.isJsonArray) {
-                val result = extractLinesFromArray(parsedArr.asJsonArray, expected)
+                val result = extractLinesFromArray(
+                    array = parsedArr.asJsonArray,
+                    expected = expected,
+                    contextBeforeCount = contextBeforeCount,
+                    contextAfterCount = contextAfterCount,
+                )
                 if (result.any { it.isNotBlank() }) return result
             }
         }
         throw IllegalArgumentException("Batch translation response contains no valid JSON")
     }
 
-    private fun extractLinesFromElement(obj: JsonObject, expected: Int): List<String> {
+    private fun extractLinesFromElement(
+        obj: JsonObject,
+        expected: Int,
+        contextBeforeCount: Int,
+        contextAfterCount: Int,
+    ): List<String> {
         val mapped = MutableList(expected) { "" }
+        val seenNumericLines = HashSet<Int>()
+        val outOfRangeKeys = ArrayList<String>()
+        val duplicateKeys = ArrayList<String>()
+        val nonNumericKeys = ArrayList<String>()
+        var numericKeyCount = 0
+
         for ((key, value) in obj.entrySet()) {
-            if (!value.isJsonPrimitive) continue
-            val lineNum = extractLineNumber(key) ?: continue
-            if (lineNum in 1..expected) {
+            val lineNum = extractLineNumber(key)
+            if (lineNum == null) {
+                nonNumericKeys.add(key)
+                continue
+            }
+            numericKeyCount++
+            if (lineNum !in 1..expected) {
+                outOfRangeKeys.add(key)
+                continue
+            }
+            if (!seenNumericLines.add(lineNum)) {
+                duplicateKeys.add(key)
+                continue
+            }
+            if (value.isJsonPrimitive) {
                 val text = value.asString.trim()
-                if (text.isNotBlank() && mapped[lineNum - 1].isBlank()) {
+                if (text.isNotBlank()) {
                     mapped[lineNum - 1] = text
                 }
             }
         }
-        if (mapped.any { it.isNotBlank() }) return mapped
-        if (obj.size() == 1) {
+
+        if (numericKeyCount == 0 && obj.size() == 1) {
             val nested: JsonElement = obj.entrySet().first().value
-            if (nested.isJsonObject) return extractLinesFromElement(nested.asJsonObject, expected)
-            if (nested.isJsonArray) return extractLinesFromArray(nested.asJsonArray, expected)
+            if (nested.isJsonObject) {
+                return extractLinesFromElement(
+                    obj = nested.asJsonObject,
+                    expected = expected,
+                    contextBeforeCount = contextBeforeCount,
+                    contextAfterCount = contextAfterCount,
+                )
+            }
+            if (nested.isJsonArray) {
+                return extractLinesFromArray(
+                    array = nested.asJsonArray,
+                    expected = expected,
+                    contextBeforeCount = contextBeforeCount,
+                    contextAfterCount = contextAfterCount,
+                )
+            }
+        }
+
+        val rawKeyCount = obj.size()
+        if (outOfRangeKeys.isNotEmpty() || duplicateKeys.isNotEmpty() || numericKeyCount > expected) {
+            AlignDiag.warn {
+                "batch_parse rejected=true expected=$expected rawKeyCount=$rawKeyCount " +
+                    "numericKeyCount=$numericKeyCount outOfRangeKeys=$outOfRangeKeys " +
+                    "duplicateKeys=$duplicateKeys nonNumericKeys=$nonNumericKeys " +
+                    "ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+            }
+            throw BatchAlignmentException(
+                "Batch translation alignment mismatch: expected=$expected, " +
+                    "numericKeys=$numericKeyCount, outOfRange=$outOfRangeKeys, duplicates=$duplicateKeys",
+            )
+        }
+
+        AlignDiag.log {
+            "batch_parse rejected=false expected=$expected rawKeyCount=$rawKeyCount " +
+                "numericKeyCount=$numericKeyCount filled=${mapped.count { it.isNotBlank() }} " +
+                "nonNumericKeys=$nonNumericKeys ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
         }
         return mapped
     }
 
-    private fun extractLinesFromArray(array: JsonArray, expected: Int): List<String> {
-        if (array.size() != expected) return List(expected) { "" }
-        return List(expected) { index ->
+    private fun extractLinesFromArray(
+        array: JsonArray,
+        expected: Int,
+        contextBeforeCount: Int,
+        contextAfterCount: Int,
+    ): List<String> {
+        if (array.size() != expected) {
+            AlignDiag.warn {
+                "batch_parse_array rejected=true expected=$expected actualSize=${array.size()} " +
+                    "ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+            }
+            throw BatchAlignmentException(
+                "Batch translation array size mismatch: expected=$expected, actual=${array.size()}",
+            )
+        }
+        val mapped = List(expected) { index ->
             val el = array[index]
             if (el != null && el.isJsonPrimitive) el.asString.trim() else ""
         }
+        AlignDiag.log {
+            "batch_parse_array rejected=false expected=$expected actualSize=${array.size()} " +
+                "filled=${mapped.count { it.isNotBlank() }} " +
+                "ctxBefore=$contextBeforeCount ctxAfter=$contextAfterCount"
+        }
+        return mapped
     }
 
     private fun extractLineNumber(key: String): Int? =
