@@ -641,25 +641,14 @@ internal class SettingsDialogs(
     }
 
     private fun showConnectivityTestResult(result: ConnectivityTestResult) {
-        val title = if (result.success) {
-            module.res.getString(R.string.connectivity_test_success_title)
-        } else {
-            module.res.getString(R.string.connectivity_test_failure_title)
-        }
-        val message = if (result.success) {
-            module.res.getString(
-                R.string.connectivity_test_success_message,
-                result.provider,
-                result.durationMs,
-                result.detail,
-            )
-        } else {
-            module.res.getString(
-                R.string.connectivity_test_failure_message,
-                result.provider,
-                result.durationMs,
-                result.detail,
-            )
+        val (title, message) = when (result) {
+            is ConnectivityTestResult.Success -> {
+                val response = result.response.compactForDialog().ifBlank { "OK" }
+                module.res.getString(R.string.connectivity_test_success_title) to
+                    module.res.getString(R.string.connectivity_test_success_message, response)
+            }
+            is ConnectivityTestResult.Failure ->
+                module.res.getString(R.string.connectivity_test_failed_title) to result.message.compactForDialog()
         }
         AlertDialog.Builder(themedDialogContext())
             .setTitle(title)
@@ -667,6 +656,14 @@ internal class SettingsDialogs(
             .setPositiveButton(android.R.string.ok, null)
             .show()
     }
+
+    private fun String.compactForDialog(): String =
+        replace(Regex("\\s+"), " ")
+            .trim()
+            .let { text ->
+                if (text.length <= MAX_CONNECTIVITY_RESULT_LENGTH) text
+                else text.take(MAX_CONNECTIVITY_RESULT_LENGTH) + "..."
+            }
 
     private fun baseContext(): Context = dialogContextProvider()
 
@@ -712,5 +709,6 @@ internal class SettingsDialogs(
         const val CONNECTIVITY_TEST_THREAD_NAME = "PolyglotYT-ConnectivityTest"
         const val EXPORT_CONFIG_THREAD_NAME = "PolyglotYT-ExportConfig"
         const val EXPORT_LOG_THREAD_NAME = "PolyglotYT-ExportLog"
+        const val MAX_CONNECTIVITY_RESULT_LENGTH = 1000
     }
 }
