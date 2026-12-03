@@ -37,6 +37,9 @@ object PlayerControlsHook : BaseHook {
     private val translateButtons = WeakHashMap<View, View>()
     private val boundSubtitleButtons = WeakHashMap<View, Boolean>()
 
+    @Volatile
+    private var cachedSubtitleButtonId: Int = View.NO_ID
+
     override fun install(dexkit: DexKitBridge): Int {
         findAndHookAfter(
             clazz = ViewGroup::class.java,
@@ -209,10 +212,26 @@ object PlayerControlsHook : BaseHook {
         target.imageTintList = sourceImage?.imageTintList ?: ColorStateList.valueOf(Color.WHITE)
     }
 
-    private fun View.isPlayerSubtitleButton(): Boolean =
-        id != View.NO_ID && runCatching {
-            resources.getResourceEntryName(id) == "player_subtitle_button"
+    private fun View.isPlayerSubtitleButton(): Boolean {
+        val viewId = id
+        if (viewId == View.NO_ID) return false
+        val cachedId = cachedSubtitleButtonId
+        if (cachedId != View.NO_ID) {
+            return viewId == cachedId
+        }
+        val resolvedId = context.resourceId(SUBTITLE_BUTTON_ENTRY_NAME, "id")
+        if (resolvedId != 0) {
+            cachedSubtitleButtonId = resolvedId
+            return viewId == resolvedId
+        }
+        val matched = runCatching {
+            resources.getResourceEntryName(viewId) == SUBTITLE_BUTTON_ENTRY_NAME
         }.getOrDefault(false)
+        if (matched) {
+            cachedSubtitleButtonId = viewId
+        }
+        return matched
+    }
 
     private fun View.isTranslateButton(): Boolean =
         tag == TRANSLATE_BUTTON_TAG || tag == LEGACY_TRANSLATE_BUTTON_TAG_BOUND
@@ -470,6 +489,7 @@ object PlayerControlsHook : BaseHook {
         return "${module.res.getString(R.string.subtitle_quick_switch_title)} $state"
     }
 
+    private const val SUBTITLE_BUTTON_ENTRY_NAME = "player_subtitle_button"
     private const val TRANSLATE_BUTTON_TAG = "icu.nullptr.polyglot.player_translate_button"
     private const val LEGACY_TRANSLATE_BUTTON_TAG_BOUND = "icu.nullptr.polyglot.player_translate_button_bound"
 }

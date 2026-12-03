@@ -15,7 +15,7 @@ object BilingualFormatter {
 
     fun format(original: CharSequence?, translated: String?): CharSequence {
         val originalText = CaptionCue.normalize(original?.toString().orEmpty())
-        val translatedText = CaptionCue.normalize(translated.orEmpty())
+        val translatedText = stripTrailingFullwidthPeriod(CaptionCue.normalize(translated.orEmpty()))
         if (translatedText.isBlank() || translatedText == originalText) {
             return original ?: ""
         }
@@ -86,5 +86,13 @@ object BilingualFormatter {
             Spanned.SPAN_INCLUSIVE_INCLUSIVE,
         )
         return builder
+    }
+
+    private fun stripTrailingFullwidthPeriod(text: String): String {
+        val trimmed = text.trimEnd()
+        if (trimmed.length >= 2 && trimmed.endsWith('。') && trimmed[trimmed.length - 2] != '。') {
+            return trimmed.dropLast(1).trimEnd()
+        }
+        return trimmed
     }
 }
