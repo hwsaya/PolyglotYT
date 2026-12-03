@@ -22,7 +22,7 @@ object TranslationScheduler {
     private const val SOFT_CUT_MIN_LINES = 4
     private const val SOFT_CUT_LOOKBACK_LINES = 3
     private const val SOFT_CUT_PAUSE_GAP_MS = 700L
-    private const val MAX_CHUNK_DURATION_MS = 30_000L
+    private const val MAX_CHUNK_DURATION_MS = 90_000L
     private const val BASE_COOLDOWN_MS = 8_000L
     private const val MAX_COOLDOWN_MS = 30_000L
     private const val LOCAL_FALLBACK_WINDOW_RADIUS = 40

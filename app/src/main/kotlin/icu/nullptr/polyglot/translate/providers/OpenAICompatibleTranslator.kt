@@ -91,16 +91,17 @@ object OpenAICompatibleTranslator : Translator {
         }
     }
 
-    private fun batchFormatRules(lineCount: Int): String =
-        "Translate ONLY the $lineCount numbered lines inside [Translate], keeping strict 1-to-1 line alignment. " +
-            "NEVER translate, number, borrow from, or include lines from [Prev context - DO NOT translate or number]. " +
-            "Each line is a timed subtitle cue that may start or end mid-sentence: only if a line ends in the middle of an incomplete phrase, " +
-            "you may finish that phrase using the start of the immediately following numbered line inside [Translate] (never cross a sentence boundary or merge whole lines), " +
-            "and continue the next line from after the borrowed part without repeating it. " +
-            "Reply ONLY with a JSON object containing EXACTLY $lineCount non-empty numeric keys from \"1\" to \"$lineCount\", e.g. {\"1\":\"...\"}. " +
-            "NEVER leave any value empty, NEVER skip or shift line numbers, and output no markdown or explanations."
+    private const val BATCH_STATIC_RULES =
+        "Translate ONLY numbered lines in [Translate] with strict 1-to-1 alignment. " +
+            "Never translate or borrow from [Prev]. " +
+            "If a cue ends mid-phrase, you may finish only that phrase using the start of the next line inside [Translate] " +
+            "(never cross a sentence or merge lines), then continue the next line without repeating. " +
+            "Reply ONLY with a JSON object {\"1\":\"...\",...} with non-empty values for every key; no markdown."
 
     private fun buildBatchRequestBody(request: TranslationRequest, glossary: List<GlossaryEntry>): String {
+        val baseSystem = module.config.openAiSystemPrompt.ifBlank { PromptDefaults.SYSTEM }.trim()
+        val batchSystemPrompt = "$baseSystem\n$BATCH_STATIC_RULES"
+        val lineCount = request.texts.size
         val prompt = buildString {
             append(
                 module.config.openAiBatchPrompt
@@ -108,15 +109,14 @@ object OpenAICompatibleTranslator : Translator {
                     .replace("{{to}}", request.targetLanguage)
                     .trim(),
             )
-            append('\n')
-            append(batchFormatRules(request.texts.size))
+            append("\nReturn EXACTLY ").append(lineCount).append(" keys (\"1\"..\"").append(lineCount).append("\").")
             if (glossary.isNotEmpty()) {
-                append("\n\n[Glossary - use these exact translations]\n")
+                append("\n\n[Glossary]\n")
                 glossary.forEach { append(it.source).append(" -> ").append(it.target).append('\n') }
             }
             append("\n\n")
             if (request.contextBefore.isNotEmpty()) {
-                append("[Prev context - DO NOT translate or number]\n")
+                append("[Prev - DO NOT translate]\n")
                 request.contextBefore.forEach { append(it).append('\n') }
                 append('\n')
             }
@@ -125,12 +125,12 @@ object OpenAICompatibleTranslator : Translator {
                 append(index + 1).append(": ").append(line).append('\n')
             }
             if (request.contextAfter.isNotEmpty()) {
-                append("\n[Next context - DO NOT translate or number]\n")
+                append("\n[Next - DO NOT translate]\n")
                 request.contextAfter.forEach { append(it).append('\n') }
             }
         }.trimEnd()
         return buildChatCompletionJson(
-            systemPrompt = module.config.openAiSystemPrompt.ifBlank { PromptDefaults.SYSTEM },
+            systemPrompt = batchSystemPrompt,
             userPrompt = prompt,
         )
     }

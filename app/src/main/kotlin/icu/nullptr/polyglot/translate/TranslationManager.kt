@@ -32,6 +32,13 @@ object TranslationManager {
     private const val STAGE2_MIN = 4
     private const val STAGE2_MAX = 6
     private const val SUB_BATCH_CONTEXT_BEFORE = 2
+    private const val MINI_BATCH_SINGLE_THRESHOLD = 3
+
+    private data class AdaptiveSnapshot(
+        val stage: Int,
+        val cap: Int,
+        val epoch: Int,
+    )
 
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val activeConnections = ConcurrentHashMap<HttpURLConnection, Long>()
@@ -40,6 +47,8 @@ object TranslationManager {
     private val adaptiveLock = Any()
     private var adaptiveGeneration = -1L
     private var adaptiveStage = 0
+    private var adaptiveCap = 0
+    private var adaptiveEpoch = 0
 
     private val urgentExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Urgent"))
     private val prefetchExecutor = Executors.newSingleThreadExecutor(ThreadFactory("Prefetch"))
@@ -52,6 +61,8 @@ object TranslationManager {
         synchronized(adaptiveLock) {
             adaptiveGeneration = newGeneration
             adaptiveStage = 0
+            adaptiveCap = 0
+            adaptiveEpoch = 0
         }
         inFlight.clear()
         val toAbort = ArrayList<HttpURLConnection>()
@@ -90,32 +101,77 @@ object TranslationManager {
         activeConnections.remove(connection)
     }
 
-    private fun currentAdaptiveStage(generation: Long): Int =
+    private fun currentAdaptiveSnapshot(generation: Long, configured: Int): AdaptiveSnapshot =
         synchronized(adaptiveLock) {
             if (adaptiveGeneration != generation) {
                 adaptiveGeneration = generation
                 adaptiveStage = 0
+                adaptiveCap = 0
+                adaptiveEpoch = 0
             }
-            adaptiveStage
+            val effectiveCap = if (adaptiveCap > 0) minOf(configured, adaptiveCap) else configured
+            AdaptiveSnapshot(stage = adaptiveStage, cap = effectiveCap, epoch = adaptiveEpoch)
         }
 
-    private fun advanceAdaptiveStage(generation: Long, issuedStage: Int): Int =
+    private fun advanceAdaptiveCap(generation: Long, issuedEpoch: Int, failedLines: Int): Int =
         synchronized(adaptiveLock) {
+            val configured = module.config.batchSize.coerceIn(5, 50)
+            if (!isGenerationActive(generation)) {
+                return if (adaptiveCap > 0) minOf(configured, adaptiveCap) else configured
+            }
             if (adaptiveGeneration != generation) {
                 adaptiveGeneration = generation
                 adaptiveStage = 0
+                adaptiveCap = 0
+                adaptiveEpoch = 0
             }
-            if (adaptiveStage == issuedStage && adaptiveStage < ADAPTIVE_STAGE_MAX) {
-                adaptiveStage++
-                val configured = module.config.batchSize.coerceIn(5, 50)
-                val newCap = batchCapForStage(configured, adaptiveStage)
-                logD(TAG, "Adaptive batch cap stepped down: gen=$generation stage=$adaptiveStage cap=$newCap (configured=$configured)")
+            val currentCap = if (adaptiveCap > 0) minOf(configured, adaptiveCap) else configured
+            if (adaptiveEpoch != issuedEpoch) {
+                return currentCap
+            }
+            val stage2Cap = batchCapForStage(configured, ADAPTIVE_STAGE_MAX)
+            var nextStage = adaptiveStage
+            var nextCap = currentCap
+
+            if (adaptiveStage < ADAPTIVE_STAGE_MAX) {
+                var matchedStage = -1
+                for (candidateStage in (adaptiveStage + 1)..ADAPTIVE_STAGE_MAX) {
+                    val candidateCap = batchCapForStage(configured, candidateStage)
+                    if (candidateCap < failedLines && candidateCap < currentCap) {
+                        matchedStage = candidateStage
+                        nextStage = candidateStage
+                        nextCap = candidateCap
+                        break
+                    }
+                }
+                if (matchedStage < 0) {
+                    nextStage = ADAPTIVE_STAGE_MAX
+                    val belowFailed = (failedLines - 1).coerceAtLeast(STAGE2_MIN)
+                    nextCap = minOf(currentCap, stage2Cap, belowFailed)
+                }
+            } else if (failedLines < currentCap && currentCap > STAGE2_MIN) {
+                nextCap = minOf(currentCap, (failedLines - 1).coerceAtLeast(STAGE2_MIN))
+            }
+
+            if (nextStage != adaptiveStage || nextCap != currentCap) {
+                adaptiveStage = nextStage
+                adaptiveCap = nextCap
+                adaptiveEpoch++
+                logD(
+                    TAG,
+                    "Adaptive batch cap stepped down: gen=$generation stage=$adaptiveStage cap=$nextCap " +
+                        "(failedLines=$failedLines configured=$configured)",
+                )
                 AlignDiag.warn {
-                    "adaptive_batch_cap gen=$generation stage=$adaptiveStage cap=$newCap configured=$configured"
+                    "adaptive_batch_cap gen=$generation stage=$adaptiveStage cap=$nextCap " +
+                        "failedLines=$failedLines configured=$configured"
                 }
             }
-            adaptiveStage
+            nextCap
         }
+
+    private fun isProbeContext(context: String): Boolean =
+        context == "probe" || context.endsWith(" probe")
 
     private fun batchCapForStage(configured: Int, stage: Int): Int {
         val stage1 = (configured * STAGE1_RATIO).roundToInt().coerceIn(STAGE1_MIN, STAGE1_MAX)
@@ -162,8 +218,8 @@ object TranslationManager {
                     DegradeNotifier.notifyDailyBudgetExceeded(module.config.dailyTokenBudget)
                     return@submitTranslationJob false
                 }
-                val issuedStage = currentAdaptiveStage(generation)
-                val effectiveCap = batchCapForStage(configuredBatchSize, issuedStage)
+                val snapshot = currentAdaptiveSnapshot(generation, configuredBatchSize)
+                val effectiveCap = snapshot.cap
                 val end = minOf(cursor + effectiveCap, uncached.size)
                 val slice = uncached.subList(cursor, end)
                 val sliceContextBefore = resolveSubBatchContextBefore(
@@ -181,7 +237,8 @@ object TranslationManager {
                     normalizedSource = normalizedSource,
                     targetLanguage = targetLanguage,
                     generation = generation,
-                    issuedStage = issuedStage,
+                    issuedStage = snapshot.stage,
+                    issuedEpoch = snapshot.epoch,
                     recoveryCap = stage2Cap,
                     onTranslated = onTranslated,
                 )
@@ -219,10 +276,13 @@ object TranslationManager {
         targetLanguage: String,
         generation: Long,
         issuedStage: Int,
+        issuedEpoch: Int,
         recoveryCap: Int,
         onTranslated: (original: String, translated: String) -> Unit,
     ): Boolean {
-        if (slice.size == 1) {
+        val useSingleDirectly = slice.size == 1 ||
+            (!isProbeContext(context) && slice.size <= MINI_BATCH_SINGLE_THRESHOLD)
+        if (useSingleDirectly) {
             return translateFallbackLinesIndividually(
                 lines = slice,
                 context = context,
@@ -233,6 +293,7 @@ object TranslationManager {
             )
         }
 
+        var splitRecoveryCap = recoveryCap
         val primaryResult: List<String>? = try {
             executeWithRetry(generation) {
                 translateBatchOnce(
@@ -247,7 +308,8 @@ object TranslationManager {
             }
         } catch (e: BatchAlignmentException) {
             logW(TAG, "Batch alignment rejected ($context, lines=${slice.size}, stage=$issuedStage): ${e.message}")
-            advanceAdaptiveStage(generation, issuedStage)
+            val steppedCap = advanceAdaptiveCap(generation, issuedEpoch, slice.size)
+            splitRecoveryCap = minOf(recoveryCap, steppedCap)
             null
         }
 
@@ -277,23 +339,23 @@ object TranslationManager {
         }
 
         val stillMissed = ArrayList<String>()
-        if (slice.size > recoveryCap) {
+        if (slice.size > splitRecoveryCap) {
             AlignDiag.warn {
-                "batch_alignment_fallback action=split_sub_batches lines=${slice.size} cap=$recoveryCap context=$context"
+                "batch_alignment_fallback action=split_sub_batches lines=${slice.size} cap=$splitRecoveryCap context=$context"
             }
             var subStart = 0
             while (subStart < slice.size) {
                 if (!isGenerationActive(generation) || TokenUsageTracker.isDailyBudgetExceeded()) {
                     return false
                 }
-                val subEnd = minOf(subStart + recoveryCap, slice.size)
+                val subEnd = minOf(subStart + splitRecoveryCap, slice.size)
                 val subSlice = slice.subList(subStart, subEnd)
                 val subContextBefore = if (subStart == 0) {
                     sliceContextBefore
                 } else {
                     slice.subList(maxOf(0, subStart - SUB_BATCH_CONTEXT_BEFORE), subStart)
                 }
-                if (subSlice.size == 1) {
+                if (subSlice.size <= MINI_BATCH_SINGLE_THRESHOLD) {
                     stillMissed.addAll(subSlice)
                 } else {
                     val recovered = runCatching {
@@ -336,7 +398,7 @@ object TranslationManager {
                 }
                 subStart = subEnd
             }
-        } else if (sliceContextBefore.isNotEmpty()) {
+        } else if (sliceContextBefore.isNotEmpty() && slice.size > STAGE2_MIN) {
             AlignDiag.warn {
                 "batch_alignment_fallback action=retry_no_context lines=${slice.size} context=$context"
             }
