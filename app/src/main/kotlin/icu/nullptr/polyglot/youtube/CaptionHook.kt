@@ -31,7 +31,6 @@ import java.util.concurrent.atomic.AtomicLong
 object CaptionHook : BaseHook {
     override val name = "CaptionHook"
     override val totalHooks = 4
-
     private val session = CaptionSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val rendererStates = WeakHashMap<Any, RendererState>()
@@ -133,7 +132,6 @@ object CaptionHook : BaseHook {
                     cueText = matched?.cue?.normalizedText(),
                     cueIndex = matched?.index,
                 )
-
                 if (matched != null) {
                     val cueText = matched.cue.normalizedText()
                     val translated = session.translationFor(cueText)
@@ -161,7 +159,6 @@ object CaptionHook : BaseHook {
                     }
                     return@hook chain.proceed()
                 }
-
                 val formatted = formatCaption(original)
                 if (formatted !== original && formatted.toString() != original.toString()) {
                     AlignDiag.log {
@@ -172,7 +169,6 @@ object CaptionHook : BaseHook {
                         chain.proceed(arrayOf(formatted))
                     }
                 }
-
                 val nearStartMs = TranslationScheduler.currentPlaybackMs()
                 val lookup = session.findTranslatedCueContaining(
                     fragment = normalizedOriginal,
@@ -384,6 +380,9 @@ object CaptionHook : BaseHook {
             languageChanged = update.languageChanged,
             disabled = update.captionsDisabled,
             resolvedFromAuto = update.resolvedFromAuto,
+            videoChanged = update.videoChanged,
+            videoId = update.videoId,
+            trackKey = update.trackKey,
         )
         if (!shouldClearRenderers) return
         synchronized(rendererStates) {
@@ -401,7 +400,6 @@ object CaptionHook : BaseHook {
                     .map { (renderer, state) -> renderer to state }
             }
             if (snapshot.isEmpty()) return@post
-
             val enabled = module.config.enabled
             for ((renderer, state) in snapshot) {
                 if (!enabled) {
@@ -415,7 +413,6 @@ object CaptionHook : BaseHook {
                     )
                     continue
                 }
-
                 val cueText = state.cueText?.takeIf { it.isNotEmpty() } ?: state.normalizedText
                 val translated = session.translationFor(cueText)
                 val nextText: CharSequence = if (!translated.isNullOrBlank()) {
@@ -492,13 +489,11 @@ object CaptionHook : BaseHook {
             }
             val formatted = formatCaption(normalized)
             if (formatted.toString() == normalized) return@post
-
             fun isCueCompatible(state: RendererState): Boolean {
                 val stateCueIndex = state.cueIndex
                 if (cueIndices.isEmpty() || stateCueIndex == null) return true
                 return stateCueIndex in cueIndices
             }
-
             val exactTargets = snapshot.filter { (_, state) ->
                 state.normalizedText == normalized && isCueCompatible(state)
             }
@@ -512,7 +507,6 @@ object CaptionHook : BaseHook {
                 }
                 return@post
             }
-
             val coveredTargets = snapshot
                 .filter { (_, state) ->
                     state.normalizedText.isNotEmpty() &&

@@ -38,6 +38,8 @@ object TranslationScheduler {
     private const val POST_DETECT_MIN_LENGTH = 10
     private const val POST_DETECT_JACCARD_THRESHOLD = 0.8
     private const val POST_DETECT_REQUIRED_HITS = 2
+    private const val MAX_CACHED_TRACK_TIMELINES = 6
+    private const val INITIAL_TRACK_GRACE_MS = 3_000L
     private val skipLanguagesSplitRegex = Regex("[,;，、\\s]+")
     private val stripPunctAndSpaceRegex = Regex("[\\p{P}\\p{S}\\s]+")
     private val wordSplitRegex = Regex("[\\p{P}\\p{S}\\s]+")
@@ -58,6 +60,12 @@ object TranslationScheduler {
 
     private var timelineCues: List<CaptionCue> = emptyList()
     private var timelineTextSet: Set<String> = emptySet()
+    private var timelineIndexedAtMs: Long = 0L
+    private var timelineOwnerConfirmed: Boolean = false
+    private var cachedTimelineVideoId: String? = null
+    private var awaitingTimelineVideoId: String? = null
+    private var awaitingTimelineTrackKey: String? = null
+    private val cachedTimelines = LinkedHashMap<String, List<CaptionCue>>()
     private var chunks: List<SubtitleChunk> = emptyList()
     private var cueIndexByText: Map<String, List<Int>> = emptyMap()
     private var playbackMs: Long = CaptionCue.UNKNOWN_TIME_MS
@@ -129,12 +137,23 @@ object TranslationScheduler {
                 logV(TAG, "Ignored same-video timeline reload, cues=${sorted.size}")
                 return
             }
-            resetSessionLocked(clearSession = true)
-            session.observeNewCues(sorted)
-            timelineCues = sorted
-            timelineTextSet = incomingTexts
-            rebuildChunksLocked(sorted)
-            logD(TAG, "Indexed new timeline: cues=${sorted.size}, chunks=${chunks.size}, gen=$sessionGeneration")
+            resetSessionLocked(clearSession = true, clearTimelineCache = false, preserveAwaitingTrack = true)
+            indexTimelineLocked(sorted, incomingTexts, session)
+            val pendingVideoId = awaitingTimelineVideoId
+            val pendingTrackKey = awaitingTimelineTrackKey
+            awaitingTimelineVideoId = null
+            awaitingTimelineTrackKey = null
+            if (pendingVideoId != null && pendingTrackKey != null) {
+                cacheTimelineLocked(pendingVideoId, pendingTrackKey, sorted)
+                timelineOwnerConfirmed = true
+            } else {
+                timelineOwnerConfirmed = false
+            }
+            logD(
+                TAG,
+                "Indexed new timeline: cues=${sorted.size}, chunks=${chunks.size}, gen=$sessionGeneration, " +
+                    "cached=${if (timelineOwnerConfirmed) pendingTrackKey else "pending"}",
+            )
         }
     }
 
@@ -351,6 +370,9 @@ object TranslationScheduler {
         languageChanged: Boolean,
         disabled: Boolean,
         resolvedFromAuto: Boolean = false,
+        videoChanged: Boolean = false,
+        videoId: String? = null,
+        trackKey: String? = null,
     ): Boolean {
         return synchronized(lock) {
             if (disabled) {
@@ -360,19 +382,103 @@ object TranslationScheduler {
                 return@synchronized false
             }
             captionsDisabled = false
-            if (!languageChanged) return@synchronized false
-            if (resolvedFromAuto) {
-                val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
-                val originLanguage = CaptionLanguageState.currentOriginLanguage()
-                if (shouldSkipByLanguage(sourceLanguage, originLanguage)) {
-                    resetSessionLocked(clearSession = true)
-                    logD(TAG, "Caption language resolved from auto to skipped ($sourceLanguage); reset translation session")
-                    return@synchronized true
+            val videoSwitched = videoChanged ||
+                (videoId != null && cachedTimelineVideoId != null && videoId != cachedTimelineVideoId)
+            if (videoSwitched) {
+                cachedTimelines.clear()
+                cachedTimelineVideoId = videoId
+            }
+            val effectiveKey = if (videoId != null) trackKey else null
+            val now = System.currentTimeMillis()
+            val hasFreshUnclaimedTimeline = timelineCues.isNotEmpty() &&
+                !timelineOwnerConfirmed &&
+                (now - timelineIndexedAtMs) <= INITIAL_TRACK_GRACE_MS
+            val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
+            val originLanguage = CaptionLanguageState.currentOriginLanguage()
+            val shouldSkip = shouldSkipByLanguage(sourceLanguage, originLanguage)
+
+            if (videoSwitched && !languageChanged) {
+                if (hasFreshUnclaimedTimeline) {
+                    if (shouldSkip) {
+                        resetSessionLocked(clearSession = true, clearTimelineCache = true)
+                        logD(TAG, "Video changed with skipped caption language ($sourceLanguage); reset translation session")
+                        return@synchronized true
+                    }
+                    if (videoId != null && effectiveKey != null) {
+                        cacheTimelineLocked(videoId, effectiveKey, timelineCues)
+                        timelineOwnerConfirmed = true
+                    }
+                    logD(TAG, "Video changed with fresh timeline (${effectiveKey ?: sourceLanguage}); preserved translation session")
+                    return@synchronized false
                 }
-                logD(TAG, "Caption language resolved from auto ($sourceLanguage); preserved translation session")
+                resetSessionLocked(clearSession = true, clearTimelineCache = true)
+                if (!shouldSkip && videoId != null && effectiveKey != null) {
+                    cachedTimelineVideoId = videoId
+                    awaitingTimelineVideoId = videoId
+                    awaitingTimelineTrackKey = effectiveKey
+                }
+                logD(TAG, "Video changed with same caption language; reset translation session")
+                return@synchronized true
+            }
+
+            if (!languageChanged) {
+                if (videoId != null && effectiveKey != null && !shouldSkip) {
+                    if (hasFreshUnclaimedTimeline) {
+                        cacheTimelineLocked(videoId, effectiveKey, timelineCues)
+                        timelineOwnerConfirmed = true
+                    } else if (timelineCues.isEmpty()) {
+                        awaitingTimelineVideoId = videoId
+                        awaitingTimelineTrackKey = effectiveKey
+                    }
+                }
                 return@synchronized false
             }
-            resetSessionLocked(clearSession = true)
+
+            if (resolvedFromAuto || hasFreshUnclaimedTimeline) {
+                if (shouldSkip) {
+                    resetSessionLocked(clearSession = true, clearTimelineCache = videoSwitched)
+                    logD(TAG, "Caption language resolved to skipped ($sourceLanguage); reset translation session")
+                    return@synchronized true
+                }
+                if (videoId != null && effectiveKey != null) {
+                    if (timelineCues.isNotEmpty() && (!timelineOwnerConfirmed || resolvedFromAuto)) {
+                        cacheTimelineLocked(videoId, effectiveKey, timelineCues)
+                        timelineOwnerConfirmed = true
+                    } else if (timelineCues.isEmpty()) {
+                        awaitingTimelineVideoId = videoId
+                        awaitingTimelineTrackKey = effectiveKey
+                    }
+                }
+                val reason = when {
+                    resolvedFromAuto -> "from auto"
+                    videoSwitched -> "for new video"
+                    else -> "for track"
+                }
+                logD(TAG, "Caption language resolved $reason ($sourceLanguage); preserved translation session")
+                return@synchronized false
+            }
+
+            val cached = if (!videoSwitched && videoId != null && effectiveKey != null && videoId == cachedTimelineVideoId) {
+                cachedTimelines[effectiveKey]
+            } else {
+                null
+            }
+            resetSessionLocked(clearSession = true, clearTimelineCache = videoSwitched)
+            if (cached != null && !shouldSkip) {
+                val incomingTexts = cached.mapTo(HashSet(cached.size * 2)) { it.normalizedText() }
+                indexTimelineLocked(cached, incomingTexts, sessionRef)
+                timelineOwnerConfirmed = true
+                logD(
+                    TAG,
+                    "Caption language changed; restored cached timeline ($effectiveKey, cues=${cached.size}, chunks=${chunks.size}, gen=$sessionGeneration)",
+                )
+                return@synchronized true
+            }
+            if (!shouldSkip && videoId != null && effectiveKey != null) {
+                cachedTimelineVideoId = videoId
+                awaitingTimelineVideoId = videoId
+                awaitingTimelineTrackKey = effectiveKey
+            }
             logD(TAG, "Caption language changed; reset translation session")
             true
         }
@@ -394,6 +500,31 @@ object TranslationScheduler {
                 cancelActiveWorkLocked()
                 logD(TAG, "App entered background; cancelled active translations")
             }
+        }
+    }
+
+    private fun indexTimelineLocked(
+        sorted: List<CaptionCue>,
+        incomingTexts: Set<String>,
+        session: CaptionSession?,
+    ) {
+        session?.observeNewCues(sorted)
+        timelineCues = sorted
+        timelineTextSet = incomingTexts
+        timelineIndexedAtMs = System.currentTimeMillis()
+        rebuildChunksLocked(sorted)
+    }
+
+    private fun cacheTimelineLocked(videoId: String, trackKey: String, cues: List<CaptionCue>) {
+        if (cachedTimelineVideoId != null && cachedTimelineVideoId != videoId) {
+            cachedTimelines.clear()
+        }
+        cachedTimelineVideoId = videoId
+        cachedTimelines.remove(trackKey)
+        cachedTimelines[trackKey] = cues
+        while (cachedTimelines.size > MAX_CACHED_TRACK_TIMELINES) {
+            val oldestKey = cachedTimelines.keys.firstOrNull() ?: break
+            cachedTimelines.remove(oldestKey)
         }
     }
 
@@ -611,7 +742,11 @@ object TranslationScheduler {
         }
     }
 
-    private fun resetSessionLocked(clearSession: Boolean) {
+    private fun resetSessionLocked(
+        clearSession: Boolean,
+        clearTimelineCache: Boolean = false,
+        preserveAwaitingTrack: Boolean = false,
+    ) {
         cancelDebounceLocked()
         cancelSeekSettleLocked()
         clearSeekTrackingLocked()
@@ -623,6 +758,16 @@ object TranslationScheduler {
         TranslationManager.cancelAll(sessionGeneration)
         timelineCues = emptyList()
         timelineTextSet = emptySet()
+        timelineIndexedAtMs = 0L
+        timelineOwnerConfirmed = false
+        if (!preserveAwaitingTrack) {
+            awaitingTimelineVideoId = null
+            awaitingTimelineTrackKey = null
+        }
+        if (clearTimelineCache) {
+            cachedTimelines.clear()
+            cachedTimelineVideoId = null
+        }
         chunks = emptyList()
         cueIndexByText = emptyMap()
         playbackMs = CaptionCue.UNKNOWN_TIME_MS

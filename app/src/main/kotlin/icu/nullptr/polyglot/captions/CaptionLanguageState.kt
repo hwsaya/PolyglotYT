@@ -21,6 +21,9 @@ object CaptionLanguageState {
     private var trackOriginLanguage: String? = null
 
     @Volatile
+    private var trackVideoId: String? = null
+
+    @Volatile
     private var detectedLanguage: String? = null
 
     @Volatile
@@ -35,6 +38,9 @@ object CaptionLanguageState {
         val languageChanged: Boolean,
         val captionsDisabled: Boolean,
         val resolvedFromAuto: Boolean = false,
+        val videoChanged: Boolean = false,
+        val videoId: String? = null,
+        val trackKey: String? = null,
     )
 
     fun currentSourceLanguage(): String {
@@ -50,6 +56,12 @@ object CaptionLanguageState {
     }
 
     fun currentOriginLanguage(): String? = trackOriginLanguage
+
+    fun currentTrackKey(): String? {
+        val track = trackLanguage
+        if (track.isBlank() || track == AUTO_LANGUAGE) return null
+        return buildTrackKey(trackVideoId, track, trackOriginLanguage)
+    }
 
     fun isDetectionDone(): Boolean = detectionDone
 
@@ -90,6 +102,14 @@ object CaptionLanguageState {
         if (isNewTrack) {
             lastTrackIdentity = identity
         }
+        val prevVideoId = trackVideoId
+        val newVideoId = info?.urlVideoId
+        val videoChanged = prevVideoId != null && newVideoId != null && prevVideoId != newVideoId
+        if (newVideoId != null) {
+            trackVideoId = newVideoId
+        } else if (isNewTrack) {
+            trackVideoId = null
+        }
         val language = info?.languageCode
         if (language == null) {
             if (isNewTrack) {
@@ -97,27 +117,49 @@ object CaptionLanguageState {
                 trackLanguage = AUTO_LANGUAGE
                 trackOriginLanguage = null
                 resetDetected()
-                if (previous != AUTO_LANGUAGE) {
+                if (previous != AUTO_LANGUAGE || videoChanged) {
                     logD(TAG, "New caption track has no language metadata: $previous -> $AUTO_LANGUAGE from $source")
-                    return TrackUpdate(languageChanged = true, captionsDisabled = false)
+                    return TrackUpdate(
+                        languageChanged = previous != AUTO_LANGUAGE,
+                        captionsDisabled = false,
+                        videoChanged = videoChanged,
+                        videoId = newVideoId,
+                    )
                 }
             }
-            return TrackUpdate(languageChanged = false, captionsDisabled = false)
+            return TrackUpdate(
+                languageChanged = false,
+                captionsDisabled = false,
+                videoChanged = videoChanged,
+                videoId = newVideoId,
+            )
         }
         val previous = trackLanguage
         val prevOrigin = trackOriginLanguage
         val newOrigin = info.originLanguage
-        if (previous == language && prevOrigin == newOrigin) {
-            return TrackUpdate(languageChanged = false, captionsDisabled = false)
+        val trackKey = buildTrackKey(newVideoId, language, newOrigin)
+        if (previous == language && prevOrigin == newOrigin && !videoChanged) {
+            return TrackUpdate(
+                languageChanged = false,
+                captionsDisabled = false,
+                videoChanged = false,
+                videoId = newVideoId,
+                trackKey = trackKey,
+            )
         }
         trackLanguage = language
         trackOriginLanguage = newOrigin
-        if (previous != language) {
+        if (previous != language || videoChanged) {
             resetDetected()
         }
         val urlDetail = buildString {
-            if (info.urlLang != null || info.urlTlang != null) {
-                append(" [url lang=").append(info.urlLang ?: "-").append(", tlang=").append(info.urlTlang ?: "-").append(']')
+            if (info.urlLang != null || info.urlTlang != null || newVideoId != null) {
+                append(" [url lang=").append(info.urlLang ?: "-")
+                append(", tlang=").append(info.urlTlang ?: "-")
+                if (newVideoId != null) {
+                    append(", v=").append(newVideoId)
+                }
+                append(']')
             }
         }
         logD(TAG, "Detected YouTube caption language: $previous -> $language$urlDetail from $source")
@@ -125,14 +167,29 @@ object CaptionLanguageState {
             languageChanged = previous != language,
             captionsDisabled = false,
             resolvedFromAuto = previous == AUTO_LANGUAGE && language != AUTO_LANGUAGE,
+            videoChanged = videoChanged,
+            videoId = newVideoId,
+            trackKey = trackKey,
         )
     }
+
+    private fun buildTrackKey(videoId: String?, language: String, originLanguage: String?): String? {
+        if (videoId.isNullOrBlank()) return null
+        return "$videoId|$language|${originLanguage.orEmpty()}"
+    }
+
+    private data class TimedTextUrlInfo(
+        val lang: String?,
+        val tlang: String?,
+        val videoId: String?,
+    )
 
     private data class CaptionTrackInfo(
         val languageCode: String?,
         val originLanguage: String?,
         val urlLang: String?,
         val urlTlang: String?,
+        val urlVideoId: String?,
         val isDisableOption: Boolean,
         val isPseudoOption: Boolean,
     ) {
@@ -145,15 +202,16 @@ object CaptionLanguageState {
                 val isPseudoOption = isDisableOption || strings.any { it == AUTO_TRANSLATE_CAPTIONS_OPTION }
                 val directLanguage = strings.firstNotNullOfOrNull { normalizeLanguageCode(it) }
                 val vssLanguage = strings.firstNotNullOfOrNull { languageFromVssId(it) }
-                val urlPair = strings.firstNotNullOfOrNull { timedTextUrlLanguages(it) }
-                val urlLang = urlPair?.first
-                val urlTlang = urlPair?.second
+                val urlInfo = strings.firstNotNullOfOrNull { timedTextUrlInfo(it) }
+                val urlLang = urlInfo?.lang
+                val urlTlang = urlInfo?.tlang
                 val urlLanguage = urlTlang ?: urlLang
                 return CaptionTrackInfo(
                     languageCode = directLanguage ?: vssLanguage ?: urlLanguage,
                     originLanguage = urlLang,
                     urlLang = urlLang,
                     urlTlang = urlTlang,
+                    urlVideoId = urlInfo?.videoId,
                     isDisableOption = isDisableOption,
                     isPseudoOption = isPseudoOption,
                 )
@@ -245,19 +303,25 @@ object CaptionLanguageState {
         return normalizeLanguageCode(candidate)
     }
 
-    private fun timedTextUrlLanguages(value: String): Pair<String?, String?>? {
+    private fun timedTextUrlInfo(value: String): TimedTextUrlInfo? {
         if (!value.contains("timedtext", ignoreCase = true)) return null
         val query = value.substringAfter('?', missingDelimiterValue = "")
         if (query.isEmpty()) return null
         var tlang: String? = null
         var lang: String? = null
+        var videoId: String? = null
         for (pair in query.split('&')) {
             val eqIdx = pair.indexOf('=')
             if (eqIdx <= 0 || eqIdx >= pair.lastIndex) continue
             val key = pair.substring(0, eqIdx).lowercase(Locale.ROOT)
-            if (key != "tlang" && key != "lang") continue
+            if (key != "tlang" && key != "lang" && key != "v") continue
             val rawVal = pair.substring(eqIdx + 1)
-            val decoded = runCatching { URLDecoder.decode(rawVal, Charsets.UTF_8.name()) }.getOrDefault(rawVal)
+            val decoded = runCatching { URLDecoder.decode(rawVal, Charsets.UTF_8.name()) }.getOrDefault(rawVal).trim()
+            if (decoded.isEmpty()) continue
+            if (key == "v") {
+                videoId = decoded
+                continue
+            }
             val normalized = normalizeLanguageCode(decoded) ?: continue
             if (key == "tlang") {
                 tlang = normalized
@@ -265,7 +329,7 @@ object CaptionLanguageState {
                 lang = normalized
             }
         }
-        if (lang == null && tlang == null) return null
-        return lang to tlang
+        if (lang == null && tlang == null && videoId == null) return null
+        return TimedTextUrlInfo(lang = lang, tlang = tlang, videoId = videoId)
     }
 }
