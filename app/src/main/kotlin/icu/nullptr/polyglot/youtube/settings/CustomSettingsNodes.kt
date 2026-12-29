@@ -3,6 +3,7 @@ package icu.nullptr.polyglot.youtube.settings
 import android.text.InputType
 import icu.nullptr.polyglot.R
 import icu.nullptr.polyglot.captions.CaptionLanguageState
+import icu.nullptr.polyglot.captions.PlayerModeGuard
 import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.core.ConfigManager
 import icu.nullptr.polyglot.module
@@ -10,9 +11,9 @@ import icu.nullptr.polyglot.settings.PromptSettings
 import icu.nullptr.polyglot.settings.SettingsOptions
 import icu.nullptr.polyglot.translate.TranslationCache
 import icu.nullptr.polyglot.util.DegradeNotifier
-import icu.nullptr.polyglot.youtube.CaptionHook
 import icu.nullptr.polyglot.util.FileLogger
 import icu.nullptr.polyglot.util.HookStatus
+import icu.nullptr.polyglot.youtube.CaptionHook
 
 internal object CustomSettingsNodes {
     private const val MULTILINE_INPUT_TYPE =
@@ -291,6 +292,24 @@ internal object CustomSettingsNodes {
                     },
                     onChanged = {
                         module.config.subtitleCenterAlignEnabled = it
+                        CaptionHook.reapplyVisibleStyle()
+                    },
+                ),
+                SwitchSettingsNode(
+                    key = "$ENTRY_KEY.watch_page_only_enabled",
+                    title = module.res.getString(R.string.watch_page_only_enabled),
+                    icon = SettingsIcon.WatchPageOnly,
+                    checked = { module.config.watchPageOnlyEnabled },
+                    summary = {
+                        if (module.config.watchPageOnlyEnabled) {
+                            module.res.getString(R.string.watch_page_only_enabled_summary)
+                        } else {
+                            module.res.getString(R.string.disabled)
+                        }
+                    },
+                    onChanged = {
+                        module.config.watchPageOnlyEnabled = it
+                        PlayerModeGuard.onSettingChanged(it)
                         CaptionHook.reapplyVisibleStyle()
                     },
                 ),

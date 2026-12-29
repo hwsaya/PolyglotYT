@@ -396,7 +396,6 @@ object TranslationScheduler {
             val sourceLanguage = CaptionLanguageState.currentSourceLanguage()
             val originLanguage = CaptionLanguageState.currentOriginLanguage()
             val shouldSkip = shouldSkipByLanguage(sourceLanguage, originLanguage)
-
             if (videoSwitched && !languageChanged) {
                 if (hasFreshUnclaimedTimeline) {
                     if (shouldSkip) {
@@ -420,7 +419,6 @@ object TranslationScheduler {
                 logD(TAG, "Video changed with same caption language; reset translation session")
                 return@synchronized true
             }
-
             if (!languageChanged) {
                 if (videoId != null && effectiveKey != null && !shouldSkip) {
                     if (hasFreshUnclaimedTimeline) {
@@ -433,7 +431,6 @@ object TranslationScheduler {
                 }
                 return@synchronized false
             }
-
             if (resolvedFromAuto || hasFreshUnclaimedTimeline) {
                 if (shouldSkip) {
                     resetSessionLocked(clearSession = true, clearTimelineCache = videoSwitched)
@@ -457,7 +454,6 @@ object TranslationScheduler {
                 logD(TAG, "Caption language resolved $reason ($sourceLanguage); preserved translation session")
                 return@synchronized false
             }
-
             val cached = if (!videoSwitched && videoId != null && effectiveKey != null && videoId == cachedTimelineVideoId) {
                 cachedTimelines[effectiveKey]
             } else {
@@ -499,6 +495,15 @@ object TranslationScheduler {
             synchronized(lock) {
                 cancelActiveWorkLocked()
                 logD(TAG, "App entered background; cancelled active translations")
+            }
+        }
+    }
+
+    fun onPlayerModeChanged(allowed: Boolean) {
+        if (!allowed) {
+            synchronized(lock) {
+                cancelActiveWorkLocked()
+                logD(TAG, "Player left allowed watch mode; cancelled active translations")
             }
         }
     }

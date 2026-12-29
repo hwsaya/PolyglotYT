@@ -39,7 +39,6 @@ object ConfigTransfer {
     const val MAX_PRESET_COUNT = 20
     private const val TAG = "ConfigTransfer"
     private const val SCHEMA_VERSION = 1
-
     private val prettyGson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
     private val fileTimeFormat = ThreadLocal.withInitial {
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
@@ -232,6 +231,7 @@ object ConfigTransfer {
             addProperty("subtitleMode", cfg.subtitleMode)
             addProperty("bilingualStyleEnabled", cfg.bilingualStyleEnabled)
             addProperty("subtitleCenterAlignEnabled", cfg.subtitleCenterAlignEnabled)
+            addProperty("watchPageOnlyEnabled", cfg.watchPageOnlyEnabled)
             addProperty("requestTimeoutMs", cfg.requestTimeoutMs)
             addProperty("maxRetries", cfg.maxRetries)
             addProperty("microsoftEndpoint", cfg.microsoftEndpoint)
@@ -351,6 +351,7 @@ object ConfigTransfer {
             root.optStringOrNull("subtitleMode")?.let { cfg.subtitleMode = it; applied++ }
             root.optBoolOrNull("bilingualStyleEnabled")?.let { cfg.bilingualStyleEnabled = it; applied++ }
             root.optBoolOrNull("subtitleCenterAlignEnabled")?.let { cfg.subtitleCenterAlignEnabled = it; applied++ }
+            root.optBoolOrNull("watchPageOnlyEnabled")?.let { cfg.watchPageOnlyEnabled = it; applied++ }
             root.optIntOrNull("requestTimeoutMs")?.let { cfg.requestTimeoutMs = it; applied++ }
             root.optIntOrNull("maxRetries")?.let { cfg.maxRetries = it; applied++ }
             root.optStringOrNull("microsoftEndpoint")?.let { cfg.microsoftEndpoint = it; applied++ }

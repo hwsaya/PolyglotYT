@@ -9,6 +9,7 @@ import icu.nullptr.polyglot.captions.BilingualFormatter
 import icu.nullptr.polyglot.captions.CaptionCue
 import icu.nullptr.polyglot.captions.CaptionLanguageState
 import icu.nullptr.polyglot.captions.CaptionSession
+import icu.nullptr.polyglot.captions.PlayerModeGuard
 import icu.nullptr.polyglot.captions.TranslationScheduler
 import icu.nullptr.polyglot.module
 import icu.nullptr.polyglot.util.AlignDiag
@@ -110,6 +111,10 @@ object CaptionHook : BaseHook {
                     return@hook chain.proceed()
                 }
                 if (!thisObject.javaClass.hasInstanceFieldAssignableTo(Editable::class.java)) {
+                    return@hook chain.proceed()
+                }
+                if (!PlayerModeGuard.isTranslationAllowed(thisObject as? View, "render")) {
+                    restoreSubtitleHorizontalPadding(thisObject)
                     return@hook chain.proceed()
                 }
                 applySubtitleHorizontalPadding(thisObject)
@@ -244,7 +249,9 @@ object CaptionHook : BaseHook {
         var installed = 0
         for (method in methods) {
             hook(method) { chain ->
-                if (module.config.enabled) {
+                if (module.config.enabled &&
+                    PlayerModeGuard.isTranslationAllowed(chain.thisObject as? View, "overlay")
+                ) {
                     val cues = extractCueList(chain.getArg(0))
                     if (cues.isNotEmpty()) {
                         val newCount = TranslationScheduler.onOverlayObserved(cues, session, ::refreshVisibleRenderers)

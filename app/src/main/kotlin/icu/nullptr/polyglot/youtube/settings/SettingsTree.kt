@@ -157,4 +157,5 @@ internal enum class SettingsIcon(val drawableRes: Int) {
     Diagnostics(R.drawable.outline_build_24),
     Timeout(R.drawable.outline_hourglass_24),
     Retry(R.drawable.outline_refresh_24),
+    WatchPageOnly(R.drawable.outline_ondemand_video_24),
 }

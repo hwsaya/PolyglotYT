@@ -88,6 +88,8 @@
     <string name="bilingual_style_enabled_summary">Smaller &amp; softer original line (0.85x)</string>
     <string name="subtitle_center_align_enabled">Center-aligned subtitles &amp; side margins</string>
     <string name="subtitle_center_align_enabled_summary">Center original &amp; translation lines with symmetric side margins</string>
+    <string name="watch_page_only_enabled">Translate only on watch page</string>
+    <string name="watch_page_only_enabled_summary">Block feed previews, miniplayer, PiP, and Shorts to save tokens</string>
     <string name="local_cache_enabled">Local translation cache</string>
     <string name="clear_local_cache">Clear translation cache</string>
     <string name="local_cache_empty">Empty</string>

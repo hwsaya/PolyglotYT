@@ -23,6 +23,7 @@ import icu.nullptr.polyglot.util.logE
 import icu.nullptr.polyglot.util.logI
 import icu.nullptr.polyglot.youtube.CaptionHook
 import icu.nullptr.polyglot.youtube.PlayerControlsHook
+import icu.nullptr.polyglot.youtube.PlayerModeHook
 import icu.nullptr.polyglot.youtube.SettingsHook
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
@@ -36,12 +37,10 @@ private const val TAG = "ModuleEntry"
 
 class ModuleEntry : XposedModule() {
     private lateinit var fileManager: FileManager
-
     lateinit var hostVersionName: String
     lateinit var hostClassLoader: ClassLoader
     lateinit var config: ConfigManager
     lateinit var res: Resources
-
     private val hookInstalled = AtomicBoolean(false)
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
@@ -49,7 +48,6 @@ class ModuleEntry : XposedModule() {
             if (apiVersion >= API_102) detach()
             return
         }
-
         module = this
         logI(TAG, "Loaded in framework $frameworkName API $apiVersion")
     }
@@ -60,7 +58,6 @@ class ModuleEntry : XposedModule() {
             return
         }
         hostClassLoader = param.classLoader
-
         findAndHookAfter(
             clazz = Application::class.java,
             methodName = "attach",
@@ -71,35 +68,30 @@ class ModuleEntry : XposedModule() {
             }
             val application = chain.thisObject as Application
             val context = chain.getArg(0) as Context
-
             fileManager = FileManager(context)
             config = ConfigManager(context, fileManager.configDir)
             FileLogger.init(fileManager.logDir)
             TranslationCache.init(fileManager.cacheDir)
             DegradeNotifier.init(application)
             registerAppLifecycleObserver(application)
-
             val amClass = findClass("android.content.res.AssetManager", javaClass.classLoader!!)
             val am = amClass.findConstructorExact().newInstance() as AssetManager
             amClass.findMethodExact("addAssetPath", String::class.java)
                 .invoke(am, moduleApplicationInfo.sourceDir)
             @Suppress("DEPRECATION")
             res = Resources(am, context.resources.displayMetrics, context.resources.configuration)
-
             val packageInfo = application.packageManager.getPackageInfo(param.packageName, 0)
             hostVersionName = packageInfo.versionName!!
             HookStatus.reset(hostVersionName)
-
             val tag = "${param.packageName}:${packageInfo.longVersionCode}"
             DexKitRuntime.use(application.packageCodePath) {
                 logI(TAG, "DexKit bridge ready for $tag")
-
                 val hooks = listOf(
                     SettingsHook,
                     CaptionHook,
                     PlayerControlsHook,
+                    PlayerModeHook,
                 )
-
                 var successful = 0
                 var total = 0
                 for (hook in hooks) {
@@ -113,9 +105,7 @@ class ModuleEntry : XposedModule() {
                         logE(TAG, "Error while installing hook ${hook.name}: ${e.message}")
                     }
                 }
-
                 logI(TAG, "$successful/$total hooks installed successfully")
-
                 if (successful < total) {
                     val text = res.getQuantityString(
                         R.plurals.hook_failed, total - successful, total - successful
@@ -124,7 +114,6 @@ class ModuleEntry : XposedModule() {
                 }
             }
         }
-
         logI(TAG, "Application.attach hook installed")
     }
 

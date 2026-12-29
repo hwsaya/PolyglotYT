@@ -15,6 +15,7 @@ class ConfigManager(context: Context, directory: File) {
     var subtitleMode: String by Pref("bilingual_order", SUBTITLE_ORIGINAL_FIRST)
     var bilingualStyleEnabled: Boolean by Pref("bilingual_style_enabled", false)
     var subtitleCenterAlignEnabled: Boolean by Pref("subtitle_center_align_enabled", true)
+    var watchPageOnlyEnabled: Boolean by Pref("watch_page_only_enabled", true)
     var requestTimeoutMs: Int by Pref("request_timeout_ms", 30000)
     var maxRetries: Int by Pref("max_retries", 1)
     var microsoftEndpoint: String by Pref(
@@ -30,13 +31,10 @@ class ConfigManager(context: Context, directory: File) {
     var openAiApiKey: String by Pref("openai_api_key", "")
     var openAiModel: String by Pref("openai_model", "gpt-4o-mini")
     var openAiTranslationMode: String by Pref("openai_translation_mode", TRANSLATION_MODE_BATCH_CONTEXT)
-
     var openAiTemperature: String by Pref("openai_temperature", "")
-
     var openAiPresetsJson: String by Pref("openai_presets_json", "")
     var glossaryEnabled: Boolean by Pref("glossary_enabled", false)
     var glossaryText: String by Pref("glossary_text", "")
-
     var dailyTokenBudget: Long by Pref("daily_token_budget", 0L)
     var probeLines: Int by Pref("probe_lines", 3)
     var debounceMs: Long by Pref("debounce_ms", 3000L)
@@ -47,7 +45,6 @@ class ConfigManager(context: Context, directory: File) {
     var openAiSystemPrompt: String by Pref("openai_system_prompt", PromptDefaults.SYSTEM)
     var openAiUserPrompt: String by Pref("openai_user_prompt", PromptDefaults.USER)
     var openAiBatchPrompt: String by Pref("openai_batch_prompt", PromptDefaults.BATCH)
-
     var openAiThinking: String by Pref("openai_thinking", THINKING_DEFAULT)
     var openAiThinkingOffParams: String by Pref(
         "openai_thinking_off_params",
