@@ -20,8 +20,8 @@ android {
 
     defaultConfig {
         applicationId = "icu.nullptr.polyglot"
-        versionCode = 6
-        versionName = "0.4.2"
+        versionCode = 7
+        versionName = "0.4.3"
         minSdk = 28
         targetSdk = 37
         compileSdk = 37
