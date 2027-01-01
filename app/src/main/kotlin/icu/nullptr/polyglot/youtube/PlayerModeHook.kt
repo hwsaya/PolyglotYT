@@ -15,6 +15,7 @@ import java.lang.reflect.Modifier
 object PlayerModeHook : BaseHook {
     override val name = "PlayerModeHook"
     override val totalHooks = 1
+    override val optional = true
 
     private val OBSERVER_CLASS_KEYWORDS = arrayOf(
         "YouTubePlayerOverlaysLayout",
@@ -33,7 +34,7 @@ object PlayerModeHook : BaseHook {
         val candidateEnums = dexkit.findPlayerTypeClassNames()
         if (candidateEnums.isEmpty()) {
             PlayerModeGuard.markPlayerTypeHookInstalled(false)
-            logW(name, "PlayerType enum class not found")
+            logW(name, "PlayerType enum class not found; watch-page guard falls back to view/PiP heuristics")
             return 0
         }
         logD(name, "Candidate PlayerType enum classes: ${candidateEnums.joinToString()}")
@@ -71,7 +72,11 @@ object PlayerModeHook : BaseHook {
         }
         if (nativeHooks.isEmpty()) {
             PlayerModeGuard.markPlayerTypeHookInstalled(false)
-            logW(name, "PlayerType observer method not found for any candidate: ${candidateEnums.joinToString()}")
+            logW(
+                name,
+                "PlayerType observer not matched for ${candidateEnums.joinToString()}; " +
+                    "watch-page guard falls back to view/PiP heuristics",
+            )
             return 0
         }
         for (method in nativeHooks.values) {

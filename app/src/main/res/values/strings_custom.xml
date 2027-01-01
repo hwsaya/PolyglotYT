@@ -17,6 +17,8 @@
     <string name="hook_status_warning_title">Hook self-check warning</string>
     <string name="hook_status_warning_summary">YouTube %1$s · %2$s (tap for details)</string>
     <string name="hook_status_detail_message">YouTube version: %1$s\n\n%2$s\n\nSome hooks failed to attach. This usually means YouTube updated its internal classes.</string>
+    <string name="hook_status_fallback_note">optional guard not attached; fallback detection in use, translation unaffected</string>
+    <string name="hook_status_detail_fallback_only">YouTube version: %1$s\n\n%2$s\n\nThe fallback items above are optional guards that automatically use fallback detection when unattached, usually because the YouTube version is outside the supported range.</string>
     <string name="openai_presets_title">Model quick presets</string>
     <string name="presets_empty">Tap to save or switch model profiles</string>
     <string name="presets_saved_summary">%1$d/%2$d saved: %3$s</string>

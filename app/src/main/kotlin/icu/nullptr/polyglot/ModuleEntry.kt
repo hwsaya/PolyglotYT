@@ -94,21 +94,39 @@ class ModuleEntry : XposedModule() {
                 )
                 var successful = 0
                 var total = 0
+                var coreFailed = 0
                 for (hook in hooks) {
                     total += hook.totalHooks
                     runCatching {
                         val installed = hook.install(it)
                         successful += installed
-                        HookStatus.record(hook.name, installed, hook.totalHooks)
+                        if (!hook.optional && installed < hook.totalHooks) {
+                            coreFailed += hook.totalHooks - installed
+                        }
+                        HookStatus.record(
+                            name = hook.name,
+                            installed = installed,
+                            total = hook.totalHooks,
+                            optional = hook.optional,
+                        )
                     }.onFailure { e ->
-                        HookStatus.record(hook.name, 0, hook.totalHooks, e.message ?: e.javaClass.simpleName)
+                        if (!hook.optional) {
+                            coreFailed += hook.totalHooks
+                        }
+                        HookStatus.record(
+                            name = hook.name,
+                            installed = 0,
+                            total = hook.totalHooks,
+                            error = e.message ?: e.javaClass.simpleName,
+                            optional = hook.optional,
+                        )
                         logE(TAG, "Error while installing hook ${hook.name}: ${e.message}")
                     }
                 }
                 logI(TAG, "$successful/$total hooks installed successfully")
-                if (successful < total) {
+                if (coreFailed > 0) {
                     val text = res.getQuantityString(
-                        R.plurals.hook_failed, total - successful, total - successful
+                        R.plurals.hook_failed, coreFailed, coreFailed
                     )
                     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
                 }

@@ -17,6 +17,8 @@
     <string name="hook_status_warning_title">Hook 自检警告</string>
     <string name="hook_status_warning_summary">YouTube %1$s · %2$s（点击查看详情）</string>
     <string name="hook_status_detail_message">当前 YouTube 版本：%1$s\n\n%2$s\n\n部分 Hook 未能成功挂载，通常是因为 YouTube 更新导致内部类变动。</string>
+    <string name="hook_status_fallback_note">可选守卫未挂载，已退回兜底判定，不影响翻译</string>
+    <string name="hook_status_detail_fallback_only">当前 YouTube 版本：%1$s\n\n%2$s\n\n以上降级项为可选守卫，未挂载时自动退回兜底判定，通常是 YouTube 版本超出适配范围所致。</string>
     <string name="openai_presets_title">模型快速预设</string>
     <string name="presets_empty">点击保存或一键切换多套模型配置</string>
     <string name="presets_saved_summary">已存 %1$d/%2$d：%3$s</string>
